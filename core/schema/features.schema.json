@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lj-stack feature list (.ljs/features.json, written only by ljs)",
+  "type": "object",
+  "required": ["version", "features"],
+  "properties": {
+    "version": {"const": 1},
+    "last_updated": {"type": "string", "format": "date"},
+    "archived_summary": {"type": "array", "items": {"type": "string"}},
+    "features": {"type": "array", "items": {"$ref": "#/$defs/feature"}}
+  },
+  "$defs": {
+    "feature": {
+      "type": "object",
+      "required": ["id", "title", "status"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "priority": {"type": "integer"},
+        "area": {"type": "string"},
+        "dependencies": {"type": "array", "items": {"type": "string"}},
+        "title": {"type": "string"},
+        "user_visible_behavior": {"type": "string"},
+        "status": {"enum": ["not_started", "in_progress", "blocked", "passing", "superseded"]},
+        "verification": {"type": "array", "items": {"type": "string", "pattern": "^[SBA][0-9]$"}},
+        "started_at": {"type": "string", "format": "date"},
+        "base_sha": {"type": "string"},
+        "passed_at": {"type": "string", "format": "date"},
+        "superseded_by": {"type": "string"},
+        "evidence": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}: [SBA][0-9] .+ @ \\S+ tree:[0-9a-f]{12}$"}
+        },
+        "attempts": {"type": "array", "items": {"$ref": "#/$defs/attempt"}},
+        "roles": {
+          "type": "object",
+          "description": "Role runs in flight: tree fingerprint pinned by `ljs role start` (D-13)",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["tree", "at"],
+            "properties": {"tree": {"type": "string"}, "at": {"type": "string"}}
+          }
+        },
+        "reviews": {"type": "array", "items": {"$ref": "#/$defs/review"}},
+        "blocker": {"$ref": "#/$defs/blocker"},
+        "notes": {"type": "string"}
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "required": ["iteration", "layer", "at", "what_failed", "why", "what_changed", "outcome"],
+      "properties": {
+        "iteration": {"type": "integer", "minimum": 1},
+        "layer": {"type": "string"},
+        "at": {"type": "string"},
+        "what_failed": {"type": "string"},
+        "why": {"type": "string"},
+        "what_changed": {"type": "string"},
+        "justification": {"type": "string"},
+        "outcome": {"enum": ["pending", "fixed", "failed", "flaky"]}
+      }
+    },
+    "review": {
+      "type": "object",
+      "required": ["by", "verdict", "at", "tree", "role_tree"],
+      "properties": {
+        "by": {"type": "string"},
+        "verdict": {"enum": ["approve", "changes"]},
+        "at": {"type": "string"},
+        "sha": {"type": "string"},
+        "tree": {"type": "string"},
+        "role_tree": {"type": "string"},
+        "notes": {"type": "string"}
+      }
+    },
+    "blocker": {
+      "type": "object",
+      "required": ["what_failed", "why", "what_was_tried", "next_hypothesis", "route"],
+      "properties": {
+        "what_failed": {"type": "string"},
+        "why": {"type": "string"},
+        "what_was_tried": {"type": "string"},
+        "next_hypothesis": {"type": "string"},
+        "route": {"enum": ["plan-revision", "user-decision", "budget-exhausted", "external"]},
+        "at": {"type": "string"}
+      }
+    }
+  }
+}

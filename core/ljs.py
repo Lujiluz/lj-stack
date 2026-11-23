@@ -1,0 +1,842 @@
+#!/usr/bin/env python3
+"""lj-stack CLI: the only writer of .ljs/features.json.
+
+Agents never hand-edit features.json; they call this. The project root is the
+nearest directory (from --repo, default cwd) that holds .ljs/ladder.json.
+
+  init                                   create an empty .ljs/features.json
+  add      <id> --title --behavior [--verify L...] [--area --priority --depends ID...]
+  start    <id>                          mark in_progress (single active if policy says so)
+  park     <id> --reason                 in_progress -> not_started
+  supersede <id> --by ID --reason        blocked/not_started -> superseded
+  baseline                               record findings + coverage before changing code
+  run      <id> <layer> [--cmd CMD]      run a ladder layer, write evidence on pass
+  verify   <id>                          run the feature's layers in order, fail-fast
+  attempt  <id> <layer> --what-failed --why --what-changed [--justification]
+  outcome  <id> fixed|failed|flaky       close the last pending attempt
+  block    <id> --what-failed --why --tried --next --route
+  role start <id> <role>                 pin the tree a check/judge role starts on
+  review   <id> --by ROLE --verdict approve|changes [--notes]
+  pass     <id>                          gate: evidence + reviews on the current tree
+  archive  [--keep-days N] [--dry-run]   move old passing/superseded features to .ljs/archive/
+  context  <id>                          compact JSON view of one feature
+
+Evidence lines are generated, never typed:
+  "YYYY-MM-DD: <layer> <cmd> — <result> @ <sha> tree:<fingerprint>"
+The fingerprint hashes HEAD + working diff + untracked files under the project
+root (lj-stack state excluded), so evidence from an older tree is detectably stale.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+STATE_DIR = ".ljs"
+STATE_EXCLUDES = (".ljs/features.json", ".ljs/archive")
+LAYER_RE = re.compile(r"^[SBA]\d$")
+EVID_LAYER = re.compile(r"^\d{4}-\d{2}-\d{2}: ([SBA]\d)\b")
+DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})")
+ROUTES = ("plan-revision", "user-decision", "budget-exhausted", "external")
+MODES = ("exit", "no-new-findings")
+DEFAULT_POLICY = {
+    "max_attempts": 3,
+    "max_steps_per_loop": 5,
+    "single_active_feature": True,
+    "required_reviews": ["qa", "reviewer"],
+}
+
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+LINE_FINDING = re.compile(r"^(?P<file>[\w./@+-]+\.\w+):(?P<line>\d+)(?::\d+)?:?\s*(?P<msg>.+)$")
+COVERAGE_RE = {
+    "go-cover": re.compile(r"(?:total:?\s+\(statements\)\s+|coverage:\s*)(\d+(?:\.\d+)?)%"),
+    "percent": re.compile(r"(\d+(?:\.\d+)?)%"),
+}
+
+
+class LjsError(Exception):
+    pass
+
+
+def die(msg):
+    raise LjsError(msg)
+
+
+def today():
+    return dt.date.today()
+
+
+def now():
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+# ---------------------------------------------------------------- project + config
+
+def find_root(start):
+    d = os.path.abspath(start)
+    while True:
+        if os.path.isfile(os.path.join(d, STATE_DIR, "ladder.json")):
+            return d
+        parent = os.path.dirname(d)
+        if parent == d:
+            die(f"no {STATE_DIR}/ladder.json at or above {start}")
+        d = parent
+
+
+def load_ladder(root):
+    path = os.path.join(root, STATE_DIR, "ladder.json")
+    try:
+        with open(path) as f:
+            lad = json.load(f)
+    except ValueError as e:
+        die(f"{path}: invalid JSON: {e}")
+    errs = validate_ladder(lad)
+    if errs:
+        die(f"{path} is invalid:\n  - " + "\n  - ".join(errs))
+    lad["policy"] = {**DEFAULT_POLICY, **lad.get("policy", {})}
+    return lad
+
+
+def validate_ladder(lad):
+    """Return a list of problems with a ladder config; empty means valid."""
+    errs = []
+    if not isinstance(lad, dict):
+        return ["top level must be an object"]
+    if lad.get("version") != 1:
+        errs.append("version must be 1")
+    layers = lad.get("layers")
+    if not isinstance(layers, dict) or not layers:
+        return errs + ["layers must be a non-empty object"]
+    for name, spec in layers.items():
+        where = f"layers.{name}"
+        if not LAYER_RE.match(name):
+            errs.append(f"{where}: layer names look like S1, B2, A3")
+        if not isinstance(spec, dict):
+            errs.append(f"{where}: must be an object")
+            continue
+        run = spec.get("run")
+        if not isinstance(run, list) or not run or not all(isinstance(c, str) and c for c in run):
+            errs.append(f"{where}.run: must be a non-empty list of commands")
+        mode = spec.get("mode", "exit")
+        if mode not in MODES:
+            errs.append(f"{where}.mode: one of {', '.join(MODES)}")
+        if mode == "no-new-findings" and spec.get("parser", "lines") not in FINDING_PARSERS:
+            errs.append(f"{where}.parser: unknown, known: {', '.join(sorted(FINDING_PARSERS))}")
+        cov = spec.get("coverage")
+        if cov is not None:
+            if not isinstance(cov, dict) or cov.get("parser") not in COVERAGE_RE \
+                    or not isinstance(cov.get("bar"), (int, float)):
+                errs.append(f"{where}.coverage: needs parser ({', '.join(COVERAGE_RE)}) and numeric bar")
+        retries = spec.get("flaky_retries")
+        if retries is not None and (not isinstance(retries, int) or retries < 0):
+            errs.append(f"{where}.flaky_retries: non-negative integer")
+        when = spec.get("when", "always")
+        if when != "always" and not (isinstance(when, dict) and isinstance(when.get("paths"), list)
+                                     and when["paths"]):
+            errs.append(f"{where}.when: \"always\" or {{\"paths\": [globs]}}")
+    dv = lad.get("default_verify", [])
+    unknown = [x for x in dv if x not in layers]
+    if unknown:
+        errs.append("default_verify references unknown layers: " + ", ".join(unknown))
+    return errs
+
+
+def fl_path(root):
+    return os.path.join(root, STATE_DIR, "features.json")
+
+
+def load(root):
+    p = fl_path(root)
+    if not os.path.isfile(p):
+        die(f"no {STATE_DIR}/features.json in {root} — run `ljs init`")
+    with open(p) as f:
+        return json.load(f)
+
+
+def save(root, data):
+    data["last_updated"] = today().isoformat()
+    tmp = fl_path(root) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, fl_path(root))
+
+
+def feature(data, fid):
+    for f in data.get("features", []):
+        if f.get("id") == fid:
+            return f
+    die(f"feature {fid!r} not found")
+
+
+def cache_dir(root):
+    base = os.environ.get("LJS_CACHE_DIR") or os.path.expanduser("~/.cache/lj-stack")
+    rid = os.path.basename(root) + "-" + hashlib.sha256(root.encode()).hexdigest()[:8]
+    d = os.path.join(base, rid)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def baseline_path(root):
+    return os.path.join(cache_dir(root), "baseline.json")
+
+
+def load_baseline(root):
+    p = baseline_path(root)
+    if not os.path.isfile(p):
+        return None
+    with open(p) as f:
+        return json.load(f)
+
+
+# ---------------------------------------------------------------- git + fingerprint
+
+def git(root, *args):
+    r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+    if r.returncode != 0:
+        die("git " + " ".join(args) + ": " + r.stderr.strip())
+    return r.stdout
+
+
+def excludes():
+    return [":(exclude)" + p for p in STATE_EXCLUDES]
+
+
+def fingerprint(root):
+    """Hash HEAD, the working diff and untracked files under root, minus lj-stack state."""
+    h = hashlib.sha256()
+    h.update(git(root, "rev-parse", "HEAD").encode())
+    h.update(git(root, "diff", "HEAD", "--binary", "--", ".", *excludes()).encode())
+    for p in sorted(untracked(root)):
+        h.update(p.encode())
+        try:
+            with open(os.path.join(root, p), "rb") as f:
+                h.update(f.read())
+        except OSError:
+            pass
+    return h.hexdigest()[:12]
+
+
+def untracked(root):
+    return git(root, "ls-files", "--others", "--exclude-standard", "--", ".", *excludes()).splitlines()
+
+
+def short_sha(root):
+    return git(root, "rev-parse", "--short", "HEAD").strip()
+
+
+def changed_files(root, since):
+    """Paths under root changed since commit `since`, including untracked ones."""
+    out = git(root, "diff", "--name-only", "--relative", since, "--", ".", *excludes()).splitlines()
+    out += untracked(root)
+    return sorted(set(out))
+
+
+def glob_re(pattern):
+    """Translate a path glob (`*`, `?`, `**`) to an anchored regex."""
+    i, out = 0, []
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def matches_any(path, globs):
+    return any(glob_re(g).match(path) for g in globs)
+
+
+# ---------------------------------------------------------------- findings
+
+def strip_path_prefix(path):
+    return re.sub(r"^(?:\./)+", "", path)
+
+
+def parse_lines(text):
+    """`file:line[:col]: message` findings, with digits in the message normalized."""
+    out = set()
+    for line in text.splitlines():
+        m = LINE_FINDING.match(ANSI.sub("", line).strip())
+        if m:
+            msg = re.sub(r"\d+", "N", m.group("msg")).strip()
+            out.add(f"{strip_path_prefix(m.group('file'))}: {msg}")
+    return out
+
+
+def parse_sarif(text):
+    """SARIF 2.1 results as `file: ruleId message`; the JSON may follow other output."""
+    start = text.find("{")
+    if start < 0:
+        return set()
+    try:
+        doc = json.loads(text[start:])
+    except ValueError:
+        return set()
+    out = set()
+    for run in doc.get("runs", []) or []:
+        for res in run.get("results", []) or []:
+            msg = re.sub(r"\d+", "N", (res.get("message") or {}).get("text", "")).strip()
+            locs = res.get("locations") or [{}]
+            uri = ((locs[0].get("physicalLocation") or {}).get("artifactLocation") or {}).get("uri", "?")
+            out.add(f"{strip_path_prefix(uri)}: {res.get('ruleId', '?')} {msg}".rstrip())
+    return out
+
+
+FINDING_PARSERS = {"lines": parse_lines, "sarif": parse_sarif}
+
+
+def run_shell(root, cmd, log_name):
+    r = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    log = os.path.join(cache_dir(root), log_name)
+    with open(log, "w") as f:
+        f.write(f"$ {cmd}\n# exit {r.returncode}\n{out}")
+    return r.returncode, out, log
+
+
+def coverage_of(spec, out):
+    cov = spec.get("coverage")
+    if not cov:
+        return None
+    got = COVERAGE_RE[cov["parser"]].findall(out)
+    return float(got[-1]) if got else None
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_init(a):
+    p = fl_path(a.root)
+    if os.path.isfile(p):
+        print(f"✓ {STATE_DIR}/features.json already exists")
+        return 0
+    with open(p, "w") as f:
+        json.dump({"version": 1, "features": []}, f, indent=2)
+        f.write("\n")
+    print(f"✓ created {STATE_DIR}/features.json")
+    return 0
+
+
+def cmd_add(a):
+    lad = load_ladder(a.root)
+    data = load(a.root)
+    if any(x.get("id") == a.id for x in data["features"]):
+        die(f"feature {a.id!r} already exists")
+    known = {x["id"] for x in data["features"]}
+    missing = [d for d in a.depends if d not in known]
+    if missing:
+        die("unknown dependencies: " + ", ".join(missing))
+    bad = [v for v in a.verify if v not in lad["layers"]]
+    if bad:
+        die("unknown layers in --verify: " + ", ".join(bad))
+    prio = a.priority or max([x.get("priority", 0) for x in data["features"]] + [0]) + 1
+    data["features"].append({
+        "id": a.id, "priority": prio, "area": a.area, "dependencies": a.depends,
+        "title": a.title, "user_visible_behavior": a.behavior, "status": "not_started",
+        "verification": a.verify, "evidence": [], "attempts": [], "reviews": [], "roles": {},
+        "notes": f"Added {today().isoformat()} via ljs add.",
+    })
+    save(a.root, data)
+    print(f"✓ {a.id} registered (not_started)")
+    return 0
+
+
+def cmd_start(a):
+    lad = load_ladder(a.root)
+    data = load(a.root)
+    f = feature(data, a.id)
+    if f.get("status") in ("passing", "superseded"):
+        die(f"{a.id} is {f['status']}")
+    others = [x["id"] for x in data["features"] if x.get("status") == "in_progress" and x["id"] != a.id]
+    if others and lad["policy"]["single_active_feature"]:
+        die("single_active_feature: already in_progress: " + ", ".join(others))
+    f["status"] = "in_progress"
+    f.setdefault("started_at", today().isoformat())
+    f.setdefault("base_sha", git(a.root, "rev-parse", "HEAD").strip())
+    save(a.root, data)
+    if load_baseline(a.root) is None:
+        print("⚠ no baseline for this project — run `ljs baseline` before changing code")
+    print(f"✓ {a.id} in_progress")
+    return 0
+
+
+def cmd_park(a):
+    data = load(a.root)
+    f = feature(data, a.id)
+    if f.get("status") != "in_progress":
+        die(f"{a.id} is {f.get('status')}, only in_progress features can be parked")
+    f["status"] = "not_started"
+    f["notes"] = (f.get("notes", "") + f" Parked {today().isoformat()}: {a.reason}").strip()
+    save(a.root, data)
+    print(f"✓ {a.id} parked (not_started), evidence and attempts kept")
+    return 0
+
+
+def cmd_supersede(a):
+    data = load(a.root)
+    f = feature(data, a.id)
+    feature(data, a.by)
+    if f.get("status") in ("in_progress", "passing", "superseded"):
+        die(f"{a.id} is {f.get('status')}; only blocked/not_started features can be superseded")
+    f["status"] = "superseded"
+    f["superseded_by"] = a.by
+    f["passed_at"] = today().isoformat()
+    f["notes"] = (f.get("notes", "") + f" Superseded {today().isoformat()} by {a.by}: {a.reason}").strip()
+    save(a.root, data)
+    print(f"✓ {a.id} superseded by {a.by}")
+    return 0
+
+
+def cmd_baseline(a):
+    lad = load_ladder(a.root)
+    base = {"sha": short_sha(a.root), "date": today().isoformat(), "findings": {}, "coverage": {}}
+    for layer, spec in sorted(lad["layers"].items()):
+        if spec.get("mode") == "no-new-findings":
+            parse = FINDING_PARSERS[spec.get("parser", "lines")]
+            found = set()
+            for i, c in enumerate(spec["run"]):
+                rc, out, log = run_shell(a.root, c, f"baseline-{layer}-{i}.log")
+                got = parse(out)
+                if rc != 0 and not got:
+                    die(f"{layer} `{c}` exited {rc} with no parseable findings — tool error, "
+                        f"baseline NOT recorded (log: {log})")
+                found |= got
+            base["findings"][layer] = sorted(found)
+            print(f"  {layer}: {len(found)} pre-existing finding(s)")
+        elif spec.get("coverage"):
+            for i, c in enumerate(spec["run"]):
+                _, out, _ = run_shell(a.root, c, f"baseline-{layer}-{i}.log")
+                cov = coverage_of(spec, out)
+                if cov is not None:
+                    base["coverage"][layer] = cov
+            print(f"  {layer}: coverage {base['coverage'].get(layer)}")
+    with open(baseline_path(a.root), "w") as f:
+        json.dump(base, f, indent=2)
+    print(f"✓ baseline @ {base['sha']} → {baseline_path(a.root)}")
+    return 0
+
+
+def evidence_line(layer, what, result, sha, fp):
+    return f"{today().isoformat()}: {layer} {what} — {result} @ {sha} tree:{fp}"
+
+
+def judge(spec, layer, rc, out, base):
+    """Return the result string of one command; it passes iff it starts with `exit 0` or `PASS`."""
+    if spec.get("mode") == "no-new-findings":
+        found = FINDING_PARSERS[spec.get("parser", "lines")](out)
+        if rc != 0 and not found:
+            return f"FAIL exit {rc} with no parseable findings (tool error?)"
+        if base is None:
+            return f"FAIL {len(found)} finding(s), no baseline — run `ljs baseline`"
+        old = set(base["findings"].get(layer, []))
+        new = sorted(found - old)
+        if new:
+            print("\n".join("  + " + n for n in new[:30]))
+            return f"FAIL {len(new)} new finding(s) vs baseline {base['sha']}"
+        return f"PASS 0 new findings (exit {rc}, {len(found)} pre-existing)"
+    if rc != 0:
+        return f"FAIL exit {rc}"
+    result = "exit 0"
+    cov = coverage_of(spec, out)
+    if spec.get("coverage"):
+        if cov is None:
+            return "FAIL coverage not found in output"
+        bar = spec["coverage"]["bar"]
+        prev = (base or {}).get("coverage", {}).get(layer)
+        floor = min(bar, prev) if prev is not None else bar
+        if cov + 0.05 < floor:
+            return f"FAIL coverage {cov}% < {floor}%"
+        result += f", coverage {cov}%"
+    return result
+
+
+def run_layer(root, lad, f, layer, cmd_override=None):
+    """Run one layer for feature f, append evidence on pass; return True if it passed."""
+    spec = lad["layers"].get(layer)
+    if spec is None and not cmd_override:
+        die(f"no layer {layer} in {STATE_DIR}/ladder.json — add it or pass --cmd")
+    spec = dict(spec or {})
+    fp, sha = fingerprint(root), short_sha(root)
+
+    when = spec.get("when", "always")
+    if when != "always" and not cmd_override:
+        since = f.get("base_sha") or "HEAD"
+        hit = [p for p in changed_files(root, since) if matches_any(p, when["paths"])]
+        if not hit:
+            line = evidence_line(layer, "skipped:no-matching-paths", "PASS skipped", sha, fp)
+            f.setdefault("evidence", []).append(line)
+            print(f"✓ {layer} skipped: no changed path matches {when['paths']}")
+            return True
+
+    cmds = [cmd_override] if cmd_override else spec["run"]
+    retries = spec.get("flaky_retries", 2 if layer.startswith("B") else 0)
+    base = load_baseline(root)
+    before = set(untracked(root))
+    ok_all, lines = True, []
+    for i, c in enumerate(cmds):
+        rc, out, log = run_shell(root, c, f"{f['id']}-{layer}-{i}.log")
+        result = judge(spec, layer, rc, out, base)
+        if not result.startswith(("exit 0", "PASS")) and rc != 0 and retries:
+            reruns = [run_shell(root, c, f"{f['id']}-{layer}-{i}-rerun{k}.log")[0]
+                      for k in range(1, retries + 1)]
+            if any(r == 0 for r in reruns):
+                result = f"FLAKY exit {rc} then {reruns}"
+        passed = result.startswith(("exit 0", "PASS"))
+        ok_all &= passed
+        print(f"{'✓' if passed else '✗'} {layer} {c} — {result}  (log: {log})")
+        if passed:
+            lines.append(evidence_line(layer, c, result, sha, fp))
+        elif result.startswith("FLAKY"):
+            print("  → record it: `ljs attempt ...` then `ljs outcome <id> flaky`; flaky does not use budget")
+    if ok_all and fingerprint(root) != fp:
+        touched = sorted(set(untracked(root)) - before)
+        print(f"✗ {layer} changed the tree while running, so its evidence would be stale at once. "
+              "Ignore build/test outputs in .gitignore" + (": " + ", ".join(touched[:10]) if touched else ""))
+        return False
+    if ok_all:
+        f.setdefault("evidence", []).extend(lines)
+    return ok_all
+
+
+def cmd_run(a):
+    lad = load_ladder(a.root)
+    data = load(a.root)
+    f = feature(data, a.id)
+    ok = run_layer(a.root, lad, f, a.layer, a.cmd)
+    if ok:
+        save(a.root, data)
+        print("✓ evidence recorded")
+    return 0 if ok else 1
+
+
+def layers_for(lad, f):
+    ls = [v for v in f.get("verification", []) if isinstance(v, str) and LAYER_RE.match(v)]
+    return ls or list(lad.get("default_verify") or sorted(lad["layers"]))
+
+
+def cmd_verify(a):
+    lad = load_ladder(a.root)
+    data = load(a.root)
+    f = feature(data, a.id)
+    for layer in sorted(layers_for(lad, f), key=lambda x: ("SBA".index(x[0]), x)):
+        ok = run_layer(a.root, lad, f, layer)
+        save(a.root, data)
+        if not ok:
+            print(f"✗ stopped at {layer} (fail-fast)")
+            return 1
+    print("✓ all layers passed on this tree")
+    return 0
+
+
+def attempts_of(f):
+    v = f.get("attempts", [])
+    return v if isinstance(v, list) else []
+
+
+def cmd_attempt(a):
+    lad = load_ladder(a.root)
+    data = load(a.root)
+    f = feature(data, a.id)
+    atts = f.setdefault("attempts", [])
+    if not isinstance(atts, list):
+        die(f"{a.id}: non-list 'attempts' ({atts!r}); not rewriting legacy data")
+    if atts and atts[-1].get("outcome") == "pending":
+        die("previous attempt still pending — close it with `ljs outcome` first")
+    same = [x for x in atts if x.get("layer") == a.layer and x.get("outcome") != "flaky"]
+    key = a.what_changed.strip().lower()
+    if any((x.get("what_changed") or "").strip().lower() == key for x in same):
+        die("same hypothesis already tried at this layer — change the approach or block")
+    limit = lad["policy"]["max_attempts"]
+    if len(same) >= limit:
+        die(f"budget exhausted ({limit} attempts at {a.layer}) — use `ljs block --route budget-exhausted`")
+    rec = {
+        "iteration": len(same) + 1, "layer": a.layer, "at": now(),
+        "what_failed": a.what_failed, "why": a.why, "what_changed": a.what_changed,
+        "outcome": "pending",
+    }
+    if a.justification:
+        rec["justification"] = a.justification
+    atts.append(rec)
+    save(a.root, data)
+    print(f"✓ attempt {rec['iteration']}/{limit} at {a.layer} recorded")
+    return 0
+
+
+def cmd_outcome(a):
+    data = load(a.root)
+    f = feature(data, a.id)
+    atts = attempts_of(f)
+    if not atts or atts[-1].get("outcome") != "pending":
+        die("no pending attempt")
+    atts[-1]["outcome"] = a.outcome
+    save(a.root, data)
+    print(f"✓ attempt closed: {a.outcome}")
+    return 0
+
+
+def cmd_block(a):
+    data = load(a.root)
+    f = feature(data, a.id)
+    for x in attempts_of(f):
+        if x.get("outcome") == "pending":
+            x["outcome"] = "failed"
+    f["status"] = "blocked"
+    f["blocker"] = {
+        "what_failed": a.what_failed, "why": a.why, "what_was_tried": a.tried,
+        "next_hypothesis": a.next, "route": a.route, "at": today().isoformat(),
+    }
+    save(a.root, data)
+    print(f"✓ {a.id} blocked → {a.route}")
+    return 0
+
+
+def cmd_role(a):
+    lad = load_ladder(a.root)
+    if a.role not in lad["policy"]["required_reviews"]:
+        die(f"unknown role {a.role!r}; policy.required_reviews is {lad['policy']['required_reviews']}")
+    data = load(a.root)
+    f = feature(data, a.id)
+    fp = fingerprint(a.root)
+    f.setdefault("roles", {})[a.role] = {"tree": fp, "at": now()}
+    save(a.root, data)
+    print(f"✓ {a.role} started on tree {fp}; any edit before `ljs review` voids the review")
+    return 0
+
+
+def cmd_review(a):
+    lad = load_ladder(a.root)
+    if a.by not in lad["policy"]["required_reviews"]:
+        die(f"unknown role {a.by!r}; policy.required_reviews is {lad['policy']['required_reviews']}")
+    data = load(a.root)
+    f = feature(data, a.id)
+    started = f.get("roles", {}).get(a.by)
+    if not started:
+        die(f"no `ljs role start {a.id} {a.by}` on record — start the role before reviewing")
+    fp = fingerprint(a.root)
+    if started["tree"] != fp:
+        die(f"tree changed while {a.by} was running ({started['tree']} → {fp}); "
+            f"a {a.by} must not edit code — restart the role on the current tree")
+    f.setdefault("reviews", []).append({
+        "by": a.by, "verdict": a.verdict, "at": now(), "sha": short_sha(a.root),
+        "tree": fp, "role_tree": started["tree"], "notes": a.notes or "",
+    })
+    f["roles"].pop(a.by, None)
+    save(a.root, data)
+    print(f"✓ {a.by} {a.verdict} recorded")
+    return 0
+
+
+def pass_problems(lad, f, fp):
+    problems = []
+    fresh = {m.group(1) for e in f.get("evidence", []) if isinstance(e, str) and e.endswith("tree:" + fp)
+             for m in [EVID_LAYER.match(e)] if m}
+    missing = [l for l in layers_for(lad, f) if l not in fresh]
+    if missing:
+        problems.append(f"no evidence on current tree ({fp}) for: {', '.join(missing)}")
+    for who in lad["policy"]["required_reviews"]:
+        rs = [r for r in f.get("reviews", []) if r.get("by") == who]
+        if not rs or rs[-1].get("verdict") != "approve":
+            problems.append(f"{who} approval missing")
+        elif rs[-1].get("tree") != fp:
+            problems.append(f"{who} approved an older tree ({rs[-1].get('tree')}) — re-review")
+        elif rs[-1].get("role_tree") != fp:
+            problems.append(f"tree changed while {who} was running — re-review")
+    if any(x.get("outcome") == "pending" for x in attempts_of(f)):
+        problems.append("pending attempt open")
+    return problems
+
+
+def cmd_pass(a):
+    lad = load_ladder(a.root)
+    data = load(a.root)
+    f = feature(data, a.id)
+    problems = pass_problems(lad, f, fingerprint(a.root))
+    if problems:
+        die(f"{a.id} cannot pass:\n  - " + "\n  - ".join(problems))
+    f["status"] = "passing"
+    f["passed_at"] = today().isoformat()
+    f.pop("blocker", None)
+    save(a.root, data)
+    print(f"✓ {a.id} passing")
+    return 0
+
+
+def _last_date(f):
+    if f.get("passed_at"):
+        return dt.date.fromisoformat(f["passed_at"])
+    ds = [dt.date.fromisoformat(m.group(1)) for e in f.get("evidence", []) if isinstance(e, str)
+          for m in [DATE_PREFIX.match(e)] if m]
+    return max(ds) if ds else None
+
+
+def _quarter(d):
+    return f"{d.year}-Q{(d.month - 1) // 3 + 1}"
+
+
+def cmd_archive(a):
+    data = load(a.root)
+    feats = data.get("features", [])
+    cutoff = today() - dt.timedelta(days=a.keep_days)
+    open_deps = {d for f in feats if f.get("status") not in ("passing", "superseded")
+                 for d in f.get("dependencies", []) or []}
+    keep, moved = [], {}
+    for f in feats:
+        d = _last_date(f)
+        if f.get("status") in ("passing", "superseded") and d and d < cutoff and f.get("id") not in open_deps:
+            moved.setdefault(_quarter(d), []).append(f)
+        else:
+            keep.append(f)
+    n = sum(len(v) for v in moved.values())
+    if n and not a.dry_run:
+        adir = os.path.join(a.root, STATE_DIR, "archive")
+        os.makedirs(adir, exist_ok=True)
+        for q, items in moved.items():
+            p = os.path.join(adir, f"features-{q}.json")
+            old = {"archived": []}
+            if os.path.isfile(p):
+                with open(p) as fh:
+                    old = json.load(fh)
+            have = {x.get("id") for x in old["archived"]}
+            old["archived"].extend(x for x in items if x.get("id") not in have)
+            with open(p, "w") as fh:
+                json.dump(old, fh, indent=2, ensure_ascii=False)
+                fh.write("\n")
+        data["features"] = keep
+        data["archived_summary"] = sorted(set(data.get("archived_summary", [])) | {
+            f"{x['id']}: {x.get('status')} — {STATE_DIR}/archive/features-{q}.json"
+            for q, items in moved.items() for x in items})
+        save(a.root, data)
+    print(f"{'would archive' if a.dry_run else 'archived'} {n} feature(s) (cutoff {cutoff})")
+    return 0
+
+
+def cmd_context(a):
+    lad = load_ladder(a.root)
+    data = load(a.root)
+    f = feature(data, a.id)
+    byid = {x.get("id"): x for x in data["features"]}
+    counts = {}
+    for x in data["features"]:
+        counts[x.get("status")] = counts.get(x.get("status"), 0) + 1
+    fp = fingerprint(a.root)
+    view = {k: v for k, v in f.items() if k not in ("evidence", "attempts", "reviews")}
+    view["layers"] = layers_for(lad, f)
+    view["evidence_on_current_tree"] = [e for e in f.get("evidence", []) if str(e).endswith("tree:" + fp)]
+    view["evidence_older"] = len(f.get("evidence", [])) - len(view["evidence_on_current_tree"])
+    view["attempts_recent"] = attempts_of(f)[-4:]
+    view["reviews_latest"] = {r["by"]: r for r in f.get("reviews", [])}
+    view["deps"] = {d: byid.get(d, {}).get("status", "archived/unknown") for d in f.get("dependencies", [])}
+    view["pass_problems"] = pass_problems(lad, f, fp)
+    print(json.dumps({"root": a.root, "tree": fp, "sha": short_sha(a.root), "feature_counts": counts,
+                      "in_progress": [x["id"] for x in data["features"] if x.get("status") == "in_progress"],
+                      "policy": lad["policy"], "feature": view}, indent=2, ensure_ascii=False))
+    return 0
+
+
+# ---------------------------------------------------------------- cli
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="ljs", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--repo", default=os.getcwd(), help="any path inside the project (default: cwd)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init").set_defaults(fn=cmd_init)
+    s = sub.add_parser("add")
+    s.add_argument("id")
+    s.add_argument("--title", required=True)
+    s.add_argument("--behavior", required=True)
+    s.add_argument("--verify", action="append", default=[])
+    s.add_argument("--area", default="general")
+    s.add_argument("--priority", type=int)
+    s.add_argument("--depends", nargs="*", default=[])
+    s.set_defaults(fn=cmd_add)
+    s = sub.add_parser("start")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_start)
+    s = sub.add_parser("park")
+    s.add_argument("id")
+    s.add_argument("--reason", required=True)
+    s.set_defaults(fn=cmd_park)
+    s = sub.add_parser("supersede")
+    s.add_argument("id")
+    s.add_argument("--by", required=True)
+    s.add_argument("--reason", required=True)
+    s.set_defaults(fn=cmd_supersede)
+    sub.add_parser("baseline").set_defaults(fn=cmd_baseline)
+    s = sub.add_parser("run")
+    s.add_argument("id")
+    s.add_argument("layer")
+    s.add_argument("--cmd")
+    s.set_defaults(fn=cmd_run)
+    s = sub.add_parser("verify")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_verify)
+    s = sub.add_parser("attempt")
+    s.add_argument("id")
+    s.add_argument("layer")
+    s.add_argument("--what-failed", required=True)
+    s.add_argument("--why", required=True)
+    s.add_argument("--what-changed", required=True)
+    s.add_argument("--justification")
+    s.set_defaults(fn=cmd_attempt)
+    s = sub.add_parser("outcome")
+    s.add_argument("id")
+    s.add_argument("outcome", choices=["fixed", "failed", "flaky"])
+    s.set_defaults(fn=cmd_outcome)
+    s = sub.add_parser("block")
+    s.add_argument("id")
+    for k in ("--what-failed", "--why", "--tried", "--next"):
+        s.add_argument(k, required=True)
+    s.add_argument("--route", required=True, choices=ROUTES)
+    s.set_defaults(fn=cmd_block)
+    s = sub.add_parser("role")
+    s.add_argument("action", choices=["start"])
+    s.add_argument("id")
+    s.add_argument("role")
+    s.set_defaults(fn=cmd_role)
+    s = sub.add_parser("review")
+    s.add_argument("id")
+    s.add_argument("--by", required=True)
+    s.add_argument("--verdict", required=True, choices=["approve", "changes"])
+    s.add_argument("--notes")
+    s.set_defaults(fn=cmd_review)
+    s = sub.add_parser("pass")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_pass)
+    s = sub.add_parser("archive")
+    s.add_argument("--keep-days", type=int, default=14)
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_archive)
+    s = sub.add_parser("context")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_context)
+    return p
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
+    try:
+        a.root = find_root(a.repo)
+        return a.fn(a)
+    except LjsError as e:
+        print("✗ " + str(e), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
