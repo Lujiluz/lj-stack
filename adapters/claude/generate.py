@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Generate dist/claude (the Claude Code plugin) from src/, core/ and packs/.
 
-  generate.py [--check]
+  generate.py [--check] [--models FILE] [--out DIR]
 
 --check regenerates in memory and exits 1 when dist/claude differs from disk.
+--models FILE builds with that models.json (per-user pinning); the committed dist uses defaults.
+--out DIR writes there instead of dist/claude.
 """
 import json
 import os
@@ -12,16 +14,12 @@ import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, "dist", "claude")
-VERSION = "0.2.0"
+sys.path.insert(0, os.path.join(ROOT, "core"))
+import ljs_models  # noqa: E402
 
-TIERS = {
-    "deep": ("opus", "high"),
-    "build": ("sonnet", "medium"),
-    "check": ("sonnet", "medium"),
-    "judge": ("opus", "medium"),
-    "fast": ("haiku", "low"),
-}
+OUT = os.path.join(ROOT, "dist", "claude")
+VERSION = "0.3.0"
+
 TOOLS = {
     "read": ["Read"],
     "search": ["Grep", "Glob"],
@@ -66,9 +64,12 @@ def split_front(text):
     return meta, m.group(2)
 
 
-def agent(text):
+def agent(text, roles):
     meta, body = split_front(text)
-    model, effort = TIERS[meta["tier"]]
+    role = meta["name"].replace("ljs-", "", 1)
+    if ljs_models.ROLE_TIERS.get(role) != meta["tier"]:
+        raise SystemExit(f"{meta['name']}: tier {meta['tier']!r} does not match ljs_models.ROLE_TIERS")
+    model, effort = roles[role]["model"], roles[role]["effort"]
     names = [t.strip() for t in meta["tools"].strip("[]").split(",")]
     allowed = {"read-only": {"read", "search"}, "read-exec": {"read", "search", "shell"},
                "read-write": {"read", "search", "edit", "shell"}}[meta["access"]]
@@ -88,9 +89,10 @@ def read(path):
         return fh.read()
 
 
-def build():
-    """Return {relative path: (content, executable)} for dist/claude."""
+def build(cfg=None):
+    """Return {relative path: (content, executable)} for dist/claude; cfg is a models config."""
     files = {}
+    roles = ljs_models.resolve("claude", cfg)
     plugin = {"name": "lj-stack", "version": VERSION,
               "description": "Provider-agnostic verified agent loop: ljs CLI, code/qa/reviewer roles, edit guard.",
               "author": {"name": "lj-stack"}}
@@ -98,7 +100,7 @@ def build():
     src = os.path.join(ROOT, "src")
     for name in sorted(os.listdir(os.path.join(src, "agents"))):
         if name.endswith(".md"):
-            files["agents/" + name] = (agent(read(os.path.join(src, "agents", name))), False)
+            files["agents/" + name] = (agent(read(os.path.join(src, "agents", name)), roles), False)
     for name in sorted(os.listdir(os.path.join(src, "commands"))):
         if name.endswith(".md"):
             meta, body = split_front(read(os.path.join(src, "commands", name)))
@@ -123,32 +125,46 @@ def build():
     return files
 
 
-def on_disk():
+def on_disk(out=OUT):
     found = {}
-    for dp, dns, fns in os.walk(OUT):
+    for dp, dns, fns in os.walk(out):
         dns[:] = [d for d in dns if d != "__pycache__"]
         for fn in fns:
             full = os.path.join(dp, fn)
-            found[os.path.relpath(full, OUT).replace(os.sep, "/")] = (read(full), os.access(full, os.X_OK))
+            found[os.path.relpath(full, out).replace(os.sep, "/")] = (read(full), os.access(full, os.X_OK))
     return found
 
 
+def option(argv, name):
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
 def main(argv):
-    want = build()
+    cfg = None
+    if option(argv, "--models"):
+        try:
+            cfg = ljs_models.load_config(option(argv, "--models"))
+            errs = ljs_models.validate(cfg) if cfg else ["no such file"]
+        except ljs_models.ModelsError as e:
+            errs = [str(e)]
+        if errs:
+            raise SystemExit("--models: " + "; ".join(errs))
+    want = build(cfg)
+    out = option(argv, "--out") or OUT
     if "--check" in argv:
-        have = on_disk() if os.path.isdir(OUT) else {}
+        have = on_disk(out) if os.path.isdir(out) else {}
         bad = sorted(k for k in set(want) | set(have) if want.get(k) != have.get(k))
         for k in bad:
             print(f"drift: dist/claude/{k}", file=sys.stderr)
         return 1 if bad else 0
-    shutil.rmtree(OUT, ignore_errors=True)
+    shutil.rmtree(out, ignore_errors=True)
     for rel, (content, exe) in want.items():
-        path = os.path.join(OUT, rel)
+        path = os.path.join(out, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(content)
         os.chmod(path, 0o755 if exe else 0o644)
-    print(f"generated {len(want)} files in dist/claude")
+    print(f"generated {len(want)} files in {os.path.relpath(out, ROOT)}")
     return 0
 
 

@@ -923,15 +923,33 @@ def build_parser():
     s = sub.add_parser("context")
     s.add_argument("id")
     s.set_defaults(fn=cmd_context)
+    import ljs_doctor
+    import ljs_models
+    import ljs_setup
+    ljs_setup.add_parser(sub)
+    ljs_models.add_parser(sub)
+    ljs_doctor.add_parser(sub)
     return p
 
 
+NO_LADDER_CMDS = ("setup", "models", "doctor")
+
+
 def main(argv=None):
+    import ljs_models
     a = build_parser().parse_args(argv)
     try:
-        a.root = find_root(a.repo)
+        if a.cmd in NO_LADDER_CMDS:
+            a.root = os.path.abspath(a.repo)
+            if a.cmd == "doctor" and not os.path.isfile(os.path.join(a.root, STATE_DIR, "ladder.json")):
+                try:
+                    a.root = find_root(a.repo)
+                except LjsError:
+                    pass
+        else:
+            a.root = find_root(a.repo)
         return a.fn(a)
-    except LjsError as e:
+    except (LjsError, ljs_models.ModelsError) as e:
         print("✗ " + str(e), file=sys.stderr)
         return 1
 

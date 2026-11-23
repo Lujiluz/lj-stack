@@ -9,7 +9,7 @@ claude plugin marketplace add /path/to/lj-stack
 claude plugin install lj-stack@lj-stack
 ```
 
-Then, in a project that has `.ljs/ladder.json`, run `/lj-stack:ljs-loop <task>`.
+In a new project run `/lj-stack:ljs-setup` (detects the stack, confirms the ladder, writes `.ljs/`, sets the model per role), then `/lj-stack:ljs-doctor` to check it, then `/lj-stack:ljs-loop <task>`. Models are configured with `ljs models set`; to bake them into the agent files use `python3 adapters/claude/generate.py --models FILE --out DIR`.
 
 ## Development
 

@@ -22,11 +22,15 @@
     {"file": "go.mod", "forbid": "^toolchain\\s", "why": "no toolchain line; the patch version is pinned by CI/infra"},
     {"file": "go.mod", "forbid": "^go \\d+\\.\\d+\\.\\d+$", "why": "go directive must be major.minor (e.g. go 1.26)"}
   ],
+  "default_checks": ["pin"],
+  "recommend": [
+    {"when_file": "sqlc.yaml", "protect": "internal/store/**", "why": "sqlc output is generated"}
+  ],
   "parsers": ["golangci-json", "govulncheck"],
   "layers": {
     "S1": {"run": ["go build ./..."]},
     "S2": {"run": ["go vet ./..."]},
-    "S3": {"run": ["golangci-lint run ./..."], "mode": "no-new-findings", "parser": "lines"},
+    "S3": {"run": ["golangci-lint run ./..."], "prefer": {"make": ["lint"]}, "mode": "no-new-findings", "parser": "lines"},
     "B1": {"run": ["go test -race -count=1 -coverprofile=$LJS_TMP/cover.out ./... && go tool cover -func=$LJS_TMP/cover.out"],
            "coverage": {"parser": "go-cover", "bar": 0}},
     "A2": {"run": ["govulncheck -format json ./..."], "mode": "no-new-findings", "parser": "govulncheck"}
