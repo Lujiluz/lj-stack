@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """lj-stack edit guard, called from each provider's pre-edit hook.
 
-  guard.py check [--main-session] [--stdin-json] <path>...
+  guard.py check [--main-session | --auto-session] [--stdin-json] <path>...
 
 Exit 2 with `BLOCKED <path>: reason` lines on stderr when an edit is not allowed,
 exit 0 otherwise. --stdin-json reads a hook payload and takes paths from
-tool_input.{file_path,notebook_path,path}. Outside an lj-stack project it allows.
+tool_input.{file_path,notebook_path,path}. --auto-session treats the payload as
+the main session when it has no agent_id (Claude Code sets it only inside subagents). Outside an lj-stack project it allows.
 """
 import argparse
 import json
@@ -96,13 +97,21 @@ def reasons(path, main_session):
     return out
 
 
-def stdin_paths():
+def stdin_payload():
     try:
         payload = json.load(sys.stdin)
     except ValueError:
-        return []
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def payload_paths(payload):
     ti = payload.get("tool_input") or {}
     return [ti[k] for k in ("file_path", "notebook_path", "path") if isinstance(ti.get(k), str)]
+
+
+def stdin_paths():
+    return payload_paths(stdin_payload())
 
 
 def main(argv=None):
@@ -110,11 +119,18 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--main-session", action="store_true")
+    c.add_argument("--auto-session", action="store_true")
     c.add_argument("--stdin-json", action="store_true")
     c.add_argument("paths", nargs="*")
     a = p.parse_args(argv)
-    paths = list(a.paths) + (stdin_paths() if a.stdin_json else [])
-    blocked = [(path, r) for path in paths for r in reasons(path, a.main_session)]
+    paths = list(a.paths)
+    main_session = a.main_session
+    if a.stdin_json:
+        payload = stdin_payload()
+        paths += payload_paths(payload)
+        if a.auto_session:
+            main_session = not payload.get("agent_id")
+    blocked = [(path, r) for path in paths for r in reasons(path, main_session)]
     for path, r in blocked:
         print(f"BLOCKED {path}: {r}", file=sys.stderr)
     if blocked:

@@ -1,0 +1,34 @@
+{
+  "name": "go",
+  "detect": ["go.mod"],
+  "generated_marker": "^// Code generated .* DO NOT EDIT\\.$",
+  "gate_files": [".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json", ".custom-gcl.yml", "Makefile"],
+  "weakening": {
+    "test_globs": ["**/*_test.go"],
+    "skip": "\\bt\\.Skip(?:f|Now)?\\(",
+    "test_func": "^\\s*func (Test\\w+|Fuzz\\w+|Benchmark\\w+)\\(",
+    "assertion": "\\b(?:assert|require)\\.\\w+\\(|\\bt\\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\\("
+  },
+  "comments": {
+    "globs": ["**/*.go"],
+    "exclude": ["vendor/**"],
+    "prefix": "//",
+    "directives": ["//go:", "//nolint", "//lint:", "// +build"],
+    "decl": "^func\\s*(?:\\([^)]*\\)\\s*)?(\\w+)",
+    "package": "^package ",
+    "doc_max": 4
+  },
+  "pin": [
+    {"file": "go.mod", "forbid": "^toolchain\\s", "why": "no toolchain line; the patch version is pinned by CI/infra"},
+    {"file": "go.mod", "forbid": "^go \\d+\\.\\d+\\.\\d+$", "why": "go directive must be major.minor (e.g. go 1.26)"}
+  ],
+  "parsers": ["golangci-json", "govulncheck"],
+  "layers": {
+    "S1": {"run": ["go build ./..."]},
+    "S2": {"run": ["go vet ./..."]},
+    "S3": {"run": ["golangci-lint run ./..."], "mode": "no-new-findings", "parser": "lines"},
+    "B1": {"run": ["go test -race -count=1 -coverprofile=$LJS_TMP/cover.out ./... && go tool cover -func=$LJS_TMP/cover.out"],
+           "coverage": {"parser": "go-cover", "bar": 0}},
+    "A2": {"run": ["govulncheck -format json ./..."], "mode": "no-new-findings", "parser": "govulncheck"}
+  }
+}

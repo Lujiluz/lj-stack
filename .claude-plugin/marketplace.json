@@ -1,0 +1,12 @@
+{
+  "name": "lj-stack",
+  "description": "Local marketplace for the lj-stack plugin",
+  "owner": {"name": "lj-stack"},
+  "plugins": [
+    {
+      "name": "lj-stack",
+      "source": "./dist/claude",
+      "description": "Verified agent loop: ljs CLI, code/qa/reviewer roles, edit guard"
+    }
+  ]
+}
