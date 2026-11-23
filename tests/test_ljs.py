@@ -218,10 +218,78 @@ class TestNoBaseline(Base):
     ladder = TestFindings.ladder
 
     def test_findings_layer_without_baseline_fails(self):
+        if os.path.exists(ljs.baseline_path(self.r.root)):
+            os.remove(ljs.baseline_path(self.r.root))
         self.r.write("lint.out", "")
         rc, out = self.r.ljs("run", "f1", "S3")
         self.assertEqual(rc, 1)
         self.assertIn("no baseline", out)
+
+
+class TestStartBaseline(unittest.TestCase):
+    ladder = TestFindings.ladder
+
+    def setUp(self):
+        self.r = Repo(self.ladder)
+        self.addCleanup(self.r.close)
+        self.r.ok("add", "f1", "--title", "t", "--behavior", "b")
+
+    def test_start_records_missing_baseline(self):
+        self.r.write("lint.out", "a.go:3:1: unused variable x1\n")
+        out = self.r.ok("start", "f1")
+        self.assertIn("1 pre-existing finding", out)
+        self.assertIsNotNone(ljs.load_baseline(self.r.root))
+        self.r.ok("run", "f1", "S3")
+
+    def test_start_survives_baseline_tool_error(self):
+        self.r.write("lint.out", "panic: config not found\n")
+        out = self.r.ok("start", "f1")
+        self.assertIn("baseline failed", out)
+        self.assertIsNone(ljs.load_baseline(self.r.root))
+        self.assertEqual(self.r.feature("f1")["status"], "in_progress")
+
+
+class TestLayerName(Base):
+    ladder = {"version": 1, "layers": {
+        "S1": {"name": "build", "run": ["echo a-very-long-command"]},
+        "S2": {"name": "vet", "run": ["true", "true"]},
+    }}
+
+    def test_name_replaces_command_in_output_and_evidence(self):
+        out = self.r.ok("run", "f1", "S1")
+        self.assertIn("S1 build — exit 0", out)
+        ev = self.r.feature("f1")["evidence"]
+        self.assertIn(" S1 build — exit 0 ", ev[-1])
+        self.assertNotIn("a-very-long-command", ev[-1])
+        self.r.ok("run", "f1", "S2")
+        ev = self.r.feature("f1")["evidence"]
+        self.assertIn(" S2 vet[0] ", ev[-2])
+        self.assertIn(" S2 vet[1] ", ev[-1])
+
+    def test_cmd_override_keeps_raw_command(self):
+        self.r.ok("run", "f1", "S1", "--cmd", "echo override")
+        self.assertIn("S1 echo override", self.r.feature("f1")["evidence"][-1])
+
+    def test_bad_name_is_invalid(self):
+        for bad in ("", "a\nb", 3):
+            lad = {"version": 1, "layers": {"S1": {"name": bad, "run": ["true"]}}}
+            self.assertTrue(any(".name" in e for e in ljs.validate_ladder(lad)), bad)
+
+
+class TestEvidenceDedupe(Base):
+    def test_rerun_on_same_tree_replaces_line(self):
+        self.r.ok("run", "f1", "S1")
+        self.r.ok("run", "f1", "S1")
+        self.r.ok("run", "f1", "B1")
+        fp = ljs.fingerprint(self.r.root)
+        ev = [e for e in self.r.feature("f1")["evidence"] if e.endswith("tree:" + fp)]
+        self.assertEqual([ljs.EVID_LAYER.match(e).group(1) for e in ev], ["S1", "B1"])
+
+    def test_other_tree_evidence_kept(self):
+        self.r.ok("run", "f1", "S1")
+        self.r.write("main.txt", "changed\n")
+        self.r.ok("run", "f1", "S1")
+        self.assertEqual(len(self.r.feature("f1")["evidence"]), 2)
 
 
 class TestFlakyAndCoverage(Base):
@@ -251,6 +319,7 @@ class TestFlakyAndCoverage(Base):
         self.assertNotIn("FLAKY", out)
 
     def test_coverage_below_bar_fails(self):
+        os.remove(ljs.baseline_path(self.r.root))
         rc, out = self.r.ljs("run", "f1", "B2")
         self.assertEqual(rc, 1)
         self.assertIn("FAIL coverage 50.0% < 80", out)

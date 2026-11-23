@@ -23,10 +23,11 @@
         "max_attempts": {"type": "integer", "minimum": 1, "default": 3},
         "max_steps_per_loop": {"type": "integer", "minimum": 1, "default": 5},
         "single_active_feature": {"type": "boolean", "default": true},
-        "required_reviews": {"type": "array", "items": {"type": "string"}, "default": ["qa", "reviewer"]}
+        "required_reviews": {"type": "array", "items": {"type": "string"}, "default": ["qa", "reviewer"]},
+        "orchestrator_no_edit": {"type": "boolean", "default": true}
       }
     },
-    "checks": {"type": "array", "items": {"type": "string"}}
+    "checks": {"type": "array", "items": {"enum": ["weakening", "comments", "toplevel", "pin"]}}
   },
   "$defs": {
     "layer": {
@@ -46,6 +47,7 @@
             "bar": {"type": "number", "minimum": 0, "maximum": 100}
           }
         },
+        "name": {"type": "string", "minLength": 1, "pattern": "^[^\\n]+$", "description": "Short label shown in output and evidence instead of the raw command"},
         "flaky_retries": {"type": "integer", "minimum": 0, "description": "Re-runs after a failure; default 2 for B layers, 0 otherwise"},
         "skill": {"type": "string", "description": "Verify or formal skill that owns this layer"},
         "when": {

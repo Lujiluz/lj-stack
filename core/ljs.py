@@ -6,7 +6,7 @@ nearest directory (from --repo, default cwd) that holds .ljs/ladder.json.
 
   init                                   create an empty .ljs/features.json
   add      <id> --title --behavior [--verify L...] [--area --priority --depends ID...]
-  start    <id>                          mark in_progress (single active if policy says so)
+  start    <id>                          mark in_progress; records a baseline if none exists
   park     <id> --reason                 in_progress -> not_started
   supersede <id> --by ID --reason        blocked/not_started -> superseded
   baseline                               record findings + coverage before changing code
@@ -18,6 +18,7 @@ nearest directory (from --repo, default cwd) that holds .ljs/ladder.json.
   role start <id> <role>                 pin the tree a check/judge role starts on
   review   <id> --by ROLE --verdict approve|changes [--notes]
   pass     <id>                          gate: evidence + reviews on the current tree
+  check    [<id>]                        features + diff rules (weakening, opt-in checks)
   archive  [--keep-days N] [--dry-run]   move old passing/superseded features to .ljs/archive/
   context  <id>                          compact JSON view of one feature
 
@@ -29,11 +30,14 @@ root (lj-stack state excluded), so evidence from an older tree is detectably sta
 import argparse
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 STATE_DIR = ".ljs"
 STATE_EXCLUDES = (".ljs/features.json", ".ljs/archive")
@@ -47,7 +51,9 @@ DEFAULT_POLICY = {
     "max_steps_per_loop": 5,
     "single_active_feature": True,
     "required_reviews": ["qa", "reviewer"],
+    "orchestrator_no_edit": True,
 }
+CHECKS = ("weakening", "comments", "toplevel", "pin")
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LINE_FINDING = re.compile(r"^(?P<file>[\w./@+-]+\.\w+):(?P<line>\d+)(?::\d+)?:?\s*(?P<msg>.+)$")
@@ -93,15 +99,21 @@ def load_ladder(root):
             lad = json.load(f)
     except ValueError as e:
         die(f"{path}: invalid JSON: {e}")
-    errs = validate_ladder(lad)
+    if not isinstance(lad, dict):
+        die(f"{path}: top level must be an object")
+    pk = load_packs(lad.get("packs") or [])
+    errs = validate_ladder(lad, pk["finding_parsers"], pk["coverage_re"])
     if errs:
         die(f"{path} is invalid:\n  - " + "\n  - ".join(errs))
     lad["policy"] = {**DEFAULT_POLICY, **lad.get("policy", {})}
+    lad["_packs"] = pk
     return lad
 
 
-def validate_ladder(lad):
+def validate_ladder(lad, finding_parsers=None, coverage_re=None):
     """Return a list of problems with a ladder config; empty means valid."""
+    finding_parsers = finding_parsers or FINDING_PARSERS
+    coverage_re = coverage_re or COVERAGE_RE
     errs = []
     if not isinstance(lad, dict):
         return ["top level must be an object"]
@@ -123,13 +135,16 @@ def validate_ladder(lad):
         mode = spec.get("mode", "exit")
         if mode not in MODES:
             errs.append(f"{where}.mode: one of {', '.join(MODES)}")
-        if mode == "no-new-findings" and spec.get("parser", "lines") not in FINDING_PARSERS:
-            errs.append(f"{where}.parser: unknown, known: {', '.join(sorted(FINDING_PARSERS))}")
+        if mode == "no-new-findings" and spec.get("parser", "lines") not in finding_parsers:
+            errs.append(f"{where}.parser: unknown, known: {', '.join(sorted(finding_parsers))}")
         cov = spec.get("coverage")
         if cov is not None:
-            if not isinstance(cov, dict) or cov.get("parser") not in COVERAGE_RE \
+            if not isinstance(cov, dict) or cov.get("parser") not in coverage_re \
                     or not isinstance(cov.get("bar"), (int, float)):
-                errs.append(f"{where}.coverage: needs parser ({', '.join(COVERAGE_RE)}) and numeric bar")
+                errs.append(f"{where}.coverage: needs parser ({', '.join(coverage_re)}) and numeric bar")
+        nm = spec.get("name")
+        if nm is not None and not (isinstance(nm, str) and nm.strip() and "\n" not in nm):
+            errs.append(f"{where}.name: non-empty single-line string")
         retries = spec.get("flaky_retries")
         if retries is not None and (not isinstance(retries, int) or retries < 0):
             errs.append(f"{where}.flaky_retries: non-negative integer")
@@ -141,7 +156,42 @@ def validate_ladder(lad):
     unknown = [x for x in dv if x not in layers]
     if unknown:
         errs.append("default_verify references unknown layers: " + ", ".join(unknown))
+    bad = [c for c in lad.get("checks", []) if c not in CHECKS]
+    if bad:
+        errs.append(f"checks: unknown {', '.join(bad)}; known: {', '.join(CHECKS)}")
     return errs
+
+
+def packs_dir():
+    here = os.path.dirname(os.path.abspath(__file__))
+    return os.environ.get("LJS_PACKS_DIR") or os.path.join(os.path.dirname(here), "packs")
+
+
+def load_packs(names):
+    """Merge the named packs: pack.json data plus parsers from their parsers.py."""
+    merged = {"packs": [], "finding_parsers": dict(FINDING_PARSERS), "coverage_re": dict(COVERAGE_RE)}
+    for name in names:
+        d = os.path.join(packs_dir(), name)
+        pj = os.path.join(d, "pack.json")
+        if not os.path.isfile(pj):
+            die(f"pack {name!r} not found in {packs_dir()} (set LJS_PACKS_DIR?)")
+        with open(pj) as f:
+            pack = json.load(f)
+        pack.setdefault("name", name)
+        py = os.path.join(d, "parsers.py")
+        if os.path.isfile(py):
+            spec = importlib.util.spec_from_file_location(f"ljs_pack_{name.replace('-', '_')}", py)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            merged["finding_parsers"].update(getattr(mod, "FINDING_PARSERS", {}))
+            merged["coverage_re"].update(getattr(mod, "COVERAGE_RE", {}))
+        merged["packs"].append(pack)
+    return merged
+
+
+def pack_list(lad, key):
+    """Concatenate list-valued `key` across the ladder's packs."""
+    return [x for p in lad.get("_packs", {}).get("packs", []) for x in p.get(key, [])]
 
 
 def fl_path(root):
@@ -301,7 +351,13 @@ FINDING_PARSERS = {"lines": parse_lines, "sarif": parse_sarif}
 
 
 def run_shell(root, cmd, log_name):
-    r = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True)
+    """Run cmd in root with $LJS_TMP set to a fresh dir outside the tree (D-22)."""
+    tmp = tempfile.mkdtemp(prefix="ljs-run-")
+    try:
+        r = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True,
+                           env={**os.environ, "LJS_TMP": tmp})
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     out = r.stdout + r.stderr
     log = os.path.join(cache_dir(root), log_name)
     with open(log, "w") as f:
@@ -309,11 +365,11 @@ def run_shell(root, cmd, log_name):
     return r.returncode, out, log
 
 
-def coverage_of(spec, out):
+def coverage_of(spec, out, coverage_re=None):
     cov = spec.get("coverage")
     if not cov:
         return None
-    got = COVERAGE_RE[cov["parser"]].findall(out)
+    got = (coverage_re or COVERAGE_RE)[cov["parser"]].findall(out)
     return float(got[-1]) if got else None
 
 
@@ -364,12 +420,16 @@ def cmd_start(a):
     others = [x["id"] for x in data["features"] if x.get("status") == "in_progress" and x["id"] != a.id]
     if others and lad["policy"]["single_active_feature"]:
         die("single_active_feature: already in_progress: " + ", ".join(others))
+    if load_baseline(a.root) is None:
+        print("no baseline for this project yet, recording one before work starts")
+        try:
+            make_baseline(a.root, lad)
+        except LjsError as e:
+            print(f"⚠ baseline failed, fix it and run `ljs baseline` before changing code: {e}")
     f["status"] = "in_progress"
     f.setdefault("started_at", today().isoformat())
     f.setdefault("base_sha", git(a.root, "rev-parse", "HEAD").strip())
     save(a.root, data)
-    if load_baseline(a.root) is None:
-        print("⚠ no baseline for this project — run `ljs baseline` before changing code")
     print(f"✓ {a.id} in_progress")
     return 0
 
@@ -402,14 +462,19 @@ def cmd_supersede(a):
 
 
 def cmd_baseline(a):
-    lad = load_ladder(a.root)
-    base = {"sha": short_sha(a.root), "date": today().isoformat(), "findings": {}, "coverage": {}}
+    make_baseline(a.root, load_ladder(a.root))
+    return 0
+
+
+def make_baseline(root, lad):
+    """Record pre-existing findings and coverage per layer; raises LjsError on a tool error."""
+    base = {"sha": short_sha(root), "date": today().isoformat(), "findings": {}, "coverage": {}}
     for layer, spec in sorted(lad["layers"].items()):
         if spec.get("mode") == "no-new-findings":
-            parse = FINDING_PARSERS[spec.get("parser", "lines")]
+            parse = lad["_packs"]["finding_parsers"][spec.get("parser", "lines")]
             found = set()
             for i, c in enumerate(spec["run"]):
-                rc, out, log = run_shell(a.root, c, f"baseline-{layer}-{i}.log")
+                rc, out, log = run_shell(root, c, f"baseline-{layer}-{i}.log")
                 got = parse(out)
                 if rc != 0 and not got:
                     die(f"{layer} `{c}` exited {rc} with no parseable findings — tool error, "
@@ -419,25 +484,34 @@ def cmd_baseline(a):
             print(f"  {layer}: {len(found)} pre-existing finding(s)")
         elif spec.get("coverage"):
             for i, c in enumerate(spec["run"]):
-                _, out, _ = run_shell(a.root, c, f"baseline-{layer}-{i}.log")
-                cov = coverage_of(spec, out)
+                _, out, _ = run_shell(root, c, f"baseline-{layer}-{i}.log")
+                cov = coverage_of(spec, out, lad["_packs"]["coverage_re"])
                 if cov is not None:
                     base["coverage"][layer] = cov
             print(f"  {layer}: coverage {base['coverage'].get(layer)}")
-    with open(baseline_path(a.root), "w") as f:
+    with open(baseline_path(root), "w") as f:
         json.dump(base, f, indent=2)
-    print(f"✓ baseline @ {base['sha']} → {baseline_path(a.root)}")
-    return 0
+    print(f"✓ baseline @ {base['sha']} → {baseline_path(root)}")
+    return base
 
 
 def evidence_line(layer, what, result, sha, fp):
     return f"{today().isoformat()}: {layer} {what} — {result} @ {sha} tree:{fp}"
 
 
-def judge(spec, layer, rc, out, base):
+def add_evidence(f, layer, fp, lines):
+    """Append lines, dropping older evidence of the same layer on the same tree."""
+    def same(e):
+        m = EVID_LAYER.match(e) if isinstance(e, str) else None
+        return bool(m) and m.group(1) == layer and e.endswith("tree:" + fp)
+    f["evidence"] = [e for e in f.get("evidence", []) if not same(e)] + lines
+
+
+def judge(spec, layer, rc, out, base, packs=None):
     """Return the result string of one command; it passes iff it starts with `exit 0` or `PASS`."""
+    parsers = (packs or {}).get("finding_parsers", FINDING_PARSERS)
     if spec.get("mode") == "no-new-findings":
-        found = FINDING_PARSERS[spec.get("parser", "lines")](out)
+        found = parsers[spec.get("parser", "lines")](out)
         if rc != 0 and not found:
             return f"FAIL exit {rc} with no parseable findings (tool error?)"
         if base is None:
@@ -451,7 +525,7 @@ def judge(spec, layer, rc, out, base):
     if rc != 0:
         return f"FAIL exit {rc}"
     result = "exit 0"
-    cov = coverage_of(spec, out)
+    cov = coverage_of(spec, out, (packs or {}).get("coverage_re"))
     if spec.get("coverage"):
         if cov is None:
             return "FAIL coverage not found in output"
@@ -478,7 +552,7 @@ def run_layer(root, lad, f, layer, cmd_override=None):
         hit = [p for p in changed_files(root, since) if matches_any(p, when["paths"])]
         if not hit:
             line = evidence_line(layer, "skipped:no-matching-paths", "PASS skipped", sha, fp)
-            f.setdefault("evidence", []).append(line)
+            add_evidence(f, layer, fp, [line])
             print(f"✓ {layer} skipped: no changed path matches {when['paths']}")
             return True
 
@@ -487,9 +561,11 @@ def run_layer(root, lad, f, layer, cmd_override=None):
     base = load_baseline(root)
     before = set(untracked(root))
     ok_all, lines = True, []
+    name = None if cmd_override else spec.get("name")
     for i, c in enumerate(cmds):
+        label = (f"{name}[{i}]" if len(cmds) > 1 else name) if name else c
         rc, out, log = run_shell(root, c, f"{f['id']}-{layer}-{i}.log")
-        result = judge(spec, layer, rc, out, base)
+        result = judge(spec, layer, rc, out, base, lad.get("_packs"))
         if not result.startswith(("exit 0", "PASS")) and rc != 0 and retries:
             reruns = [run_shell(root, c, f"{f['id']}-{layer}-{i}-rerun{k}.log")[0]
                       for k in range(1, retries + 1)]
@@ -497,9 +573,9 @@ def run_layer(root, lad, f, layer, cmd_override=None):
                 result = f"FLAKY exit {rc} then {reruns}"
         passed = result.startswith(("exit 0", "PASS"))
         ok_all &= passed
-        print(f"{'✓' if passed else '✗'} {layer} {c} — {result}  (log: {log})")
+        print(f"{'✓' if passed else '✗'} {layer} {label} — {result}  (log: {log})")
         if passed:
-            lines.append(evidence_line(layer, c, result, sha, fp))
+            lines.append(evidence_line(layer, label, result, sha, fp))
         elif result.startswith("FLAKY"):
             print("  → record it: `ljs attempt ...` then `ljs outcome <id> flaky`; flaky does not use budget")
     if ok_all and fingerprint(root) != fp:
@@ -508,7 +584,7 @@ def run_layer(root, lad, f, layer, cmd_override=None):
               "Ignore build/test outputs in .gitignore" + (": " + ", ".join(touched[:10]) if touched else ""))
         return False
     if ok_all:
-        f.setdefault("evidence", []).extend(lines)
+        add_evidence(f, layer, fp, lines)
     return ok_all
 
 
@@ -665,6 +741,9 @@ def cmd_pass(a):
     data = load(a.root)
     f = feature(data, a.id)
     problems = pass_problems(lad, f, fingerprint(a.root))
+    import ljs_check
+    violations, _ = ljs_check.run(a.root, lad, data, a.id)
+    problems += ["ljs check: " + v for v in violations]
     if problems:
         die(f"{a.id} cannot pass:\n  - " + "\n  - ".join(problems))
     f["status"] = "passing"
@@ -673,6 +752,22 @@ def cmd_pass(a):
     save(a.root, data)
     print(f"✓ {a.id} passing")
     return 0
+
+
+def cmd_check(a):
+    import ljs_check
+    lad = load_ladder(a.root)
+    data = load(a.root)
+    if a.id:
+        feature(data, a.id)
+    violations, warnings = ljs_check.run(a.root, lad, data, a.id)
+    for w in warnings:
+        print("⚠ " + w)
+    for v in violations:
+        print("✗ " + v)
+    print(f"ljs check: {'FAIL' if violations else 'PASS'} ({len(violations)} violation(s), "
+          f"{len(warnings)} warning(s))")
+    return 1 if violations else 0
 
 
 def _last_date(f):
@@ -818,6 +913,9 @@ def build_parser():
     s = sub.add_parser("pass")
     s.add_argument("id")
     s.set_defaults(fn=cmd_pass)
+    s = sub.add_parser("check")
+    s.add_argument("id", nargs="?")
+    s.set_defaults(fn=cmd_check)
     s = sub.add_parser("archive")
     s.add_argument("--keep-days", type=int, default=14)
     s.add_argument("--dry-run", action="store_true")
@@ -839,4 +937,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("ljs", sys.modules[__name__])
     sys.exit(main())
