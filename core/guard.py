@@ -73,7 +73,8 @@ def reasons(path, main_session):
     rel = os.path.relpath(os.path.abspath(path), root).replace(os.sep, "/")
     packs = lad["_packs"]["packs"]
     out = []
-    if rel == ljs.STATE_DIR + "/features.json" or rel.startswith(ljs.STATE_DIR + "/archive/"):
+    if rel in (ljs.STATE_DIR + "/features.json", ljs.STATE_DIR + "/features.lock") \
+            or rel.startswith(ljs.STATE_DIR + "/archive/"):
         out.append("lj-stack state is written only by the ljs CLI")
     if ljs.matches_any(rel, lad.get("protected_paths", [])):
         out.append("protected path (ladder protected_paths)")

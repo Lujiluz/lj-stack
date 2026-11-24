@@ -9,6 +9,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from test_ljs import Repo  # noqa: E402
+from shellcmds import TMP_IS_DIR, TMP_TOUCH, TRUE  # noqa: E402
 import ljs  # noqa: E402
 import guard  # noqa: E402
 
@@ -17,7 +18,7 @@ CORE = os.path.join(HERE, "..", "core")
 GO_LADDER = {
     "version": 1,
     "packs": ["go"],
-    "layers": {"S1": {"run": ["true"]}},
+    "layers": {"S1": {"run": [TRUE]}},
     "protected_paths": ["internal/store/**"],
 }
 
@@ -109,11 +110,11 @@ class GoParsers(unittest.TestCase):
 
 class LjsTmp(unittest.TestCase):
     def test_run_gets_fresh_tmp_outside_tree_and_cleans_up(self):
-        r = Repo({"version": 1, "layers": {"S1": {"run": ["test -d \"$LJS_TMP\" && echo \"$LJS_TMP\""]}}})
+        r = Repo({"version": 1, "layers": {"S1": {"run": [TMP_IS_DIR]}}})
         self.addCleanup(r.close)
         r.ok("add", "f1", "--title", "t", "--behavior", "b")
         r.ok("start", "f1")
-        rc, out, log = ljs.run_shell(r.root, "echo $LJS_TMP; touch $LJS_TMP/x", "t.log")
+        rc, out, log = ljs.run_shell(r.root, TMP_TOUCH, "t.log")
         self.assertEqual(rc, 0)
         tmp = out.strip().splitlines()[0]
         self.assertFalse(tmp.startswith(r.root))
@@ -156,7 +157,7 @@ class Weakening(GoBase):
         self.assertIn("(justified)", out)
 
     def test_ladder_edit_is_a_gate_change(self):
-        lad = dict(GO_LADDER, layers={"S1": {"run": ["true"]}, "S2": {"run": ["true"]}})
+        lad = dict(GO_LADDER, layers={"S1": {"run": [TRUE]}, "S2": {"run": [TRUE]}})
         self.r.write(".ljs/ladder.json", json.dumps(lad))
         rc, out = self.check()
         self.assertIn("gate file .ljs/ladder.json modified", out)

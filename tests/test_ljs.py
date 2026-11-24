@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,11 +12,12 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "core"))
 import ljs  # noqa: E402
+from shellcmds import CAT_LINT, COUNTER, FALSE, FILE_EXISTS_MAIN, TRUE, touch  # noqa: E402
 
 LADDER = {
     "version": 1,
     "layers": {
-        "S1": {"run": ["test -f main.txt"]},
+        "S1": {"run": [FILE_EXISTS_MAIN]},
         "B1": {"run": ["echo 'coverage: 91.5% of statements'"], "coverage": {"parser": "go-cover", "bar": 80}},
     },
     "default_verify": ["S1", "B1"],
@@ -85,7 +87,7 @@ class TestEvidenceAndPass(Base):
         fp = ljs.fingerprint(self.r.root)
         ev = self.r.feature()["evidence"]
         self.assertEqual(len(ev), 1)
-        self.assertRegex(ev[0], r"^\d{4}-\d{2}-\d{2}: S1 test -f main.txt — exit 0 @ \w+ tree:" + fp + "$")
+        self.assertRegex(ev[0], r"^\d{4}-\d{2}-\d{2}: S1 " + re.escape(FILE_EXISTS_MAIN) + r" — exit 0 @ \w+ tree:" + fp + "$")
 
     def test_failed_run_writes_no_evidence(self):
         os.remove(os.path.join(self.r.root, "main.txt"))
@@ -110,7 +112,7 @@ class TestEvidenceAndPass(Base):
         self.assertEqual(self.r.feature()["status"], "in_progress")
 
     def test_run_that_changes_tree_records_no_evidence(self):
-        rc, out = self.r.ljs("run", "f1", "S1", "--cmd", "touch build.out")
+        rc, out = self.r.ljs("run", "f1", "S1", "--cmd", touch("build.out"))
         self.assertEqual(rc, 1)
         self.assertIn("changed the tree while running", out)
         self.assertIn("build.out", out)
@@ -120,7 +122,7 @@ class TestEvidenceAndPass(Base):
         self.r.write(".gitignore", "build.out\n")
         subprocess.run(["git", "-C", self.r.root, "add", ".gitignore"], check=True)
         subprocess.run(["git", "-C", self.r.root, "commit", "-qm", "ignore"], check=True)
-        self.r.ok("run", "f1", "S1", "--cmd", "touch build.out")
+        self.r.ok("run", "f1", "S1", "--cmd", touch("build.out"))
 
     def test_untracked_file_changes_tree(self):
         before = ljs.fingerprint(self.r.root)
@@ -187,7 +189,7 @@ class TestRoleFingerprint(Base):
 class TestFindings(Base):
     ladder = {
         "version": 1,
-        "layers": {"S3": {"run": ["cat lint.out; test ! -s lint.out"], "mode": "no-new-findings"}},
+        "layers": {"S3": {"run": [CAT_LINT], "mode": "no-new-findings"}},
     }
 
     def setUp(self):
@@ -252,7 +254,7 @@ class TestStartBaseline(unittest.TestCase):
 class TestLayerName(Base):
     ladder = {"version": 1, "layers": {
         "S1": {"name": "build", "run": ["echo a-very-long-command"]},
-        "S2": {"name": "vet", "run": ["true", "true"]},
+        "S2": {"name": "vet", "run": [TRUE, TRUE]},
     }}
 
     def test_name_replaces_command_in_output_and_evidence(self):
@@ -272,7 +274,7 @@ class TestLayerName(Base):
 
     def test_bad_name_is_invalid(self):
         for bad in ("", "a\nb", 3):
-            lad = {"version": 1, "layers": {"S1": {"name": bad, "run": ["true"]}}}
+            lad = {"version": 1, "layers": {"S1": {"name": bad, "run": [TRUE]}}}
             self.assertTrue(any(".name" in e for e in ljs.validate_ladder(lad)), bad)
 
 
@@ -296,9 +298,9 @@ class TestFlakyAndCoverage(Base):
     ladder = {
         "version": 1,
         "layers": {
-            "B1": {"run": ["n=$(cat $LJS_COUNTER 2>/dev/null || echo 0); echo $((n+1)) > $LJS_COUNTER; test $n -ge 1"]},
+            "B1": {"run": [COUNTER]},
             "B2": {"run": ["echo 'coverage: 50.0% of statements'"], "coverage": {"parser": "go-cover", "bar": 80}},
-            "S1": {"run": ["false"]},
+            "S1": {"run": [FALSE]},
         },
     }
 
@@ -329,8 +331,8 @@ class TestWhen(Base):
     ladder = {
         "version": 1,
         "layers": {
-            "S1": {"run": ["true"]},
-            "A3": {"run": ["false"], "when": {"paths": ["internal/auth/**"]}},
+            "S1": {"run": [TRUE]},
+            "A3": {"run": [FALSE], "when": {"paths": ["internal/auth/**"]}},
         },
     }
 
@@ -353,7 +355,7 @@ class TestWhen(Base):
 
 
 class TestVerifyFailFast(Base):
-    ladder = {"version": 1, "layers": {"S1": {"run": ["false"]}, "B1": {"run": ["touch ran"]}}}
+    ladder = {"version": 1, "layers": {"S1": {"run": [FALSE]}, "B1": {"run": [touch("ran")]}}}
 
     def test_stops_at_first_failure(self):
         rc, out = self.r.ljs("verify", "f1")

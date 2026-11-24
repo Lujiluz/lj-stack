@@ -9,6 +9,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "core"))
 sys.path.insert(0, os.path.join(ROOT, "adapters", "claude"))
 import ljs  # noqa: E402
+from shellcmds import read_text  # noqa: E402
 import ljs_models  # noqa: E402
 import ljs_setup  # noqa: E402
 
@@ -104,12 +105,12 @@ class Apply(Proj):
         self.go()
         rc, out, err = self.ljs("setup", "apply")
         self.assertEqual(rc, 0, err)
-        first = open(os.path.join(self.repo, ".ljs", "ladder.json")).read()
+        first = read_text(os.path.join(self.repo, ".ljs", "ladder.json"))
         self.assertTrue(os.path.isfile(os.path.join(self.repo, ".ljs", "features.json")))
         rc, out, _ = self.ljs("setup", "apply")
         self.assertEqual(rc, 0)
         self.assertIn("unchanged", out)
-        self.assertEqual(first, open(os.path.join(self.repo, ".ljs", "ladder.json")).read())
+        self.assertEqual(first, read_text(os.path.join(self.repo, ".ljs", "ladder.json")))
         self.assertEqual(ljs.load_ladder(self.repo)["layers"]["S1"]["run"], ["go build ./..."])
 
     def test_existing_ladder_wins_and_flags_extend(self):
@@ -160,7 +161,7 @@ class Conventions(Proj):
         self.write("CLAUDE.md", "# Rules\n\n## Style\n\n- Never edit generated files\n- The sky is blue\n- Always run make lint\n")
         self.go()
         self.ljs("setup", "apply")
-        text = open(os.path.join(self.repo, ".ljs", "conventions.md")).read()
+        text = read_text(os.path.join(self.repo, ".ljs", "conventions.md"))
         self.assertIn("- [ ] Never edit generated files", text)
         self.assertIn("- [ ] Always run make lint", text)
         self.assertNotIn("sky", text)
@@ -170,15 +171,15 @@ class Conventions(Proj):
         self.write("CLAUDE.md", "- Never x\n")
         self.write(".ljs/conventions.md", "mine\n")
         self.ljs("setup", "apply")
-        self.assertEqual(open(os.path.join(self.repo, ".ljs", "conventions.md")).read(), "mine\n")
+        self.assertEqual(read_text(os.path.join(self.repo, ".ljs", "conventions.md")), "mine\n")
         self.ljs("setup", "conventions", "--force")
-        self.assertIn("Never x", open(os.path.join(self.repo, ".ljs", "conventions.md")).read())
+        self.assertIn("Never x", read_text(os.path.join(self.repo, ".ljs", "conventions.md")))
 
     def test_checkbox_bullets_not_doubled(self):
         self.write("CLAUDE.md", "- [ ] Never a\n- [x] Always b\n")
         self.go()
         self.ljs("setup", "apply")
-        text = open(os.path.join(self.repo, ".ljs", "conventions.md")).read()
+        text = read_text(os.path.join(self.repo, ".ljs", "conventions.md"))
         self.assertIn("- [ ] Never a\n", text)
         self.assertIn("- [ ] Always b\n", text)
         self.assertNotIn("[ ] [", text)
@@ -190,7 +191,7 @@ class Conventions(Proj):
                               "--force")
         self.assertEqual(rc, 1)
         self.assertIn("output file", err)
-        self.assertEqual(open(os.path.join(self.repo, ".ljs", "conventions.md")).read(), "- [ ] Never x\n")
+        self.assertEqual(read_text(os.path.join(self.repo, ".ljs", "conventions.md")), "- [ ] Never x\n")
 
     def test_no_source_is_not_an_error(self):
         self.go()

@@ -52,6 +52,7 @@ class GenerateTest(unittest.TestCase):
         self.assertTrue(files["bin/ljs"][1])
         self.assertNotIn("name:", files["commands/ljs-loop.md"][0])
 
+    @unittest.skipIf(os.name == "nt", "bin/ljs is a POSIX shell wrapper")
     def test_wrapper_runs(self):
         out = subprocess.run([os.path.join(generate.OUT, "bin", "ljs"), "--help"],
                              capture_output=True, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
