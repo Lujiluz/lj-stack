@@ -19,6 +19,14 @@ class GenerateTest(unittest.TestCase):
     def test_dist_in_sync(self):
         self.assertEqual(generate.main(["--check"]), 0, "run `make build`")
 
+    def test_comparable_ignores_exec_bit_on_windows(self):
+        from unittest import mock
+        with mock.patch.object(generate.os, "name", "nt"):
+            self.assertEqual(generate.comparable(("x", True)), generate.comparable(("x", False)))
+            self.assertIsNone(generate.comparable(None))
+        with mock.patch.object(generate.os, "name", "posix"):
+            self.assertNotEqual(generate.comparable(("x", True)), generate.comparable(("x", False)))
+
     def test_no_placeholders_left(self):
         for rel, (content, _) in generate.build().items():
             if rel.split("/")[0] in ("agents", "skills", "commands"):

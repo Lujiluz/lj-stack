@@ -30,7 +30,7 @@ class Repo:
     def __init__(self, ladder, sub=""):
         self.tmp = tempfile.mkdtemp(prefix="ljs-test-")
         self.git_root = os.path.join(self.tmp, "repo")
-        self.root = os.path.join(self.git_root, sub) if sub else self.git_root
+        self.root = os.path.join(self.git_root, *sub.split("/")) if sub else self.git_root
         os.makedirs(os.path.join(self.root, ".ljs"))
         self.write(".ljs/ladder.json", json.dumps(ladder))
         self.write("main.txt", "hello\n")

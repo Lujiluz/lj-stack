@@ -135,6 +135,13 @@ def on_disk(out=OUT):
     return found
 
 
+def comparable(entry):
+    """Drop the exec bit on Windows, where os.access(X_OK) is true for every file."""
+    if entry is not None and os.name == "nt":
+        return entry[0]
+    return entry
+
+
 def option(argv, name):
     return argv[argv.index(name) + 1] if name in argv else None
 
@@ -153,7 +160,7 @@ def main(argv):
     out = option(argv, "--out") or OUT
     if "--check" in argv:
         have = on_disk(out) if os.path.isdir(out) else {}
-        bad = sorted(k for k in set(want) | set(have) if want.get(k) != have.get(k))
+        bad = sorted(k for k in set(want) | set(have) if comparable(want.get(k)) != comparable(have.get(k)))
         for k in bad:
             print(f"drift: dist/claude/{k}", file=sys.stderr)
         return 1 if bad else 0
