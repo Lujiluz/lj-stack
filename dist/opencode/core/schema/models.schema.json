@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lj-stack model config (~/.config/lj-stack/models.json)",
+  "type": "object",
+  "required": ["version", "available"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "provider": {"enum": ["claude"], "default": "claude"},
+    "budget": {"enum": ["large", "medium", "small"], "default": "medium"},
+    "available": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1},
+                  "description": "Models confirmed to exist for this user; never guessed"},
+    "overrides": {
+      "type": "object",
+      "propertyNames": {"enum": ["plan", "code", "qa", "reviewer", "ask"]},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "model": {"type": "string", "description": "A name from available, or inherit"},
+          "effort": {"enum": ["low", "medium", "high"]}
+        }
+      }
+    }
+  }
+}

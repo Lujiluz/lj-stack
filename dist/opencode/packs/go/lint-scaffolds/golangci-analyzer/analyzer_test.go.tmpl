@@ -1,0 +1,31 @@
+package {pkg}_test
+
+import (
+	"testing"
+
+	"github.com/golangci/plugin-module-register/register"
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	_ "{module}"
+	"{module}/{pkg}"
+)
+
+func TestAnalyzer(t *testing.T) {
+	analysistest.Run(t, analysistest.TestData(), {pkg}.New({pkg}.Config{}), "bad", "good")
+}
+
+func TestPluginSettings(t *testing.T) {
+	newPlugin, err := register.GetPlugin("{id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := newPlugin(map[string]any{"max": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzers, err := p.BuildAnalyzers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	analysistest.Run(t, analysistest.TestData(), analyzers[0], "opts")
+}

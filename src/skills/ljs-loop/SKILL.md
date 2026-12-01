@@ -16,7 +16,7 @@ You are the orchestrator. You plan, delegate, and judge evidence. You do not edi
 
 ## Models
 
-Before the first spawn run `{{cli}} models show --json` and pass each role's `model` as the model parameter when you spawn it (skip it when the value is `inherit`). This applies the user's choices per role; the agent files only hold defaults. Effort cannot be changed at spawn, so it comes from the agent definition. Use the reviewer's model as configured: do not downgrade it to save cost.
+{{block:models}}
 
 ## Phases
 
@@ -26,7 +26,7 @@ Before the first spawn run `{{cli}} models show --json` and pass each role's `mo
 4. **Start.** `{{cli}} start <id>`.
 5. **Implement.** Delegate each step to `ljs-code` with: checkout path, feature id, the step, the `context` output, prior QA/reviewer findings, and the repo's comment/style rules quoted verbatim from its CLAUDE.md/conventions. One step per delegation.
 6. **Verify.** `{{cli}} verify <id>` yourself (cheap, fail-fast). On failure, send the failure back to `ljs-code` (it records attempts). Do not fix it yourself.
-7. **Independent review.** Spawn `ljs-qa`, wait for its verdict, then `ljs-reviewer`. They run sequentially because each pins the tree. A `changes` verdict goes back to `ljs-code`, then re-verify and repeat the reviews (all required roles, from scratch).
+7. **Independent review.** Spawn `ljs-qa`, wait until it has finished and reported its verdict (not just started), then spawn `ljs-reviewer`. They run sequentially because each pins the tree. A `changes` verdict goes back to `ljs-code`, then re-verify and repeat the reviews (all required roles, from scratch).
 8. **Close.** `{{cli}} check <id>`, then `{{cli}} pass <id>` once every required review is an approve on the current tree and every layer has evidence. Report the evidence table to the user.
 
 ## Recovery

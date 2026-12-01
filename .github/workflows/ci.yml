@@ -37,3 +37,6 @@ jobs:
       - name: dist/claude is in sync with the generator
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.x'
         run: python adapters/claude/generate.py --check
+      - name: dist/opencode is in sync with the generator
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.x'
+        run: python adapters/opencode/generate.py --check

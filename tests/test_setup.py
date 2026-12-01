@@ -269,6 +269,45 @@ class Models(Proj):
         self.assertEqual(rc, 1)
         self.assertFalse(os.path.exists(os.path.join(self.d, "cfg", "models.json")))
 
+    def test_opencode_defaults_inherit_without_effort(self):
+        res = ljs_models.resolve("opencode")
+        for role in ljs_models.ROLE_TIERS:
+            self.assertEqual((res[role]["model"], res[role]["effort"]), ("inherit", "n/a"), role)
+
+    def test_opencode_override_needs_available_and_ignores_effort(self):
+        cfg = {"version": 1, "provider": "opencode", "available": ["acme/big"],
+               "overrides": {"reviewer": {"model": "acme/big", "effort": "high"}}}
+        self.assertEqual(ljs_models.validate(cfg, "opencode"), [])
+        res = ljs_models.resolve("opencode", cfg)
+        self.assertEqual((res["reviewer"]["model"], res["reviewer"]["effort"]), ("acme/big", "n/a"))
+        self.assertEqual(res["code"]["model"], "inherit")
+        cfg["overrides"]["ask"] = {"model": "acme/other"}
+        self.assertTrue(ljs_models.validate(cfg, "opencode"))
+
+    def test_opencode_cli_uses_separate_file(self):
+        rc, _, err = self.ljs("models", "set", "--provider", "opencode", "--available", "acme/big",
+                              "--role", "reviewer=acme/big")
+        self.assertEqual(rc, 0, err)
+        cfgdir = os.path.join(self.d, "cfg")
+        self.assertTrue(os.path.exists(os.path.join(cfgdir, "models-opencode.json")))
+        self.assertFalse(os.path.exists(os.path.join(cfgdir, "models.json")))
+        rc, out, _ = self.ljs("models", "show", "--provider", "opencode", "--json")
+        data = json.loads(out)
+        self.assertEqual(data["provider"], "opencode")
+        self.assertEqual(data["roles"]["reviewer"]["model"], "acme/big")
+        self.assertEqual(data["roles"]["reviewer"]["effort"], "n/a")
+        rc, out, _ = self.ljs("models", "show", "--json")
+        data = json.loads(out)
+        self.assertFalse(data["configured"])
+        self.assertNotIn("provider", data)
+        self.assertEqual(data["roles"]["reviewer"]["model"], "opus")
+
+    def test_opencode_unavailable_model_not_written(self):
+        rc, _, _ = self.ljs("models", "set", "--provider", "opencode", "--available", "a/b",
+                            "--role", "qa=c/d")
+        self.assertEqual(rc, 1)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "cfg", "models-opencode.json")))
+
     def test_src_agent_tiers_match(self):
         import re
         for role, tier in ljs_models.ROLE_TIERS.items():

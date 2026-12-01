@@ -12,14 +12,17 @@ test-integration:
 # DoD: no project-specific strings in shipped code.
 lint-strings:
 	@! grep -rniIE --exclude-dir=__pycache__ 'uciam|luji|xlsmart' core src packs -l
+	@! grep -rniIE --exclude-dir=__pycache__ 'uciam|luji|xlsmart' adapters -l
 
 # Regenerate dist/<provider> from src/, core/ and packs/.
 build:
 	$(PYTHON) adapters/claude/generate.py
+	$(PYTHON) adapters/opencode/generate.py
 
 # Fail when committed dist/ differs from what the generators produce.
 check-drift:
 	$(PYTHON) adapters/claude/generate.py --check
+	$(PYTHON) adapters/opencode/generate.py --check
 
 # Needs the claude CLI.
 validate-claude:

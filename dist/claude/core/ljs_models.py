@@ -1,8 +1,8 @@
 """Role -> model resolution (tiers, budget, per-user overrides) and `ljs models`.
 
 User config lives in ~/.config/lj-stack/models.json (LJS_CONFIG_DIR or XDG_CONFIG_HOME
-override the directory). It records the confirmed `available` models, the budget and
-per-role overrides; defaults come from TIER_MODELS.
+override the directory); other providers use their own file (PROVIDER_FILES). It records the
+confirmed `available` models, the budget and per-role overrides; defaults come from TIER_MODELS.
 """
 import json
 import os
@@ -10,6 +10,8 @@ import os
 ROLE_TIERS = {"plan": "deep", "code": "build", "qa": "check", "reviewer": "judge", "ask": "fast"}
 BUDGETS = ("large", "medium", "small")
 EFFORTS = ("low", "medium", "high")
+INHERIT = "inherit"
+NO_EFFORT = "n/a"
 TIER_MODELS = {
     "claude": {
         "deep": ("opus", "high"),
@@ -18,25 +20,27 @@ TIER_MODELS = {
         "judge": ("opus", "medium"),
         "fast": ("haiku", "low"),
     },
+    "opencode": {t: (INHERIT, NO_EFFORT) for t in ("deep", "build", "check", "judge", "fast")},
 }
-INHERIT = "inherit"
+DEFAULT_PROVIDER = "claude"
+PROVIDER_FILES = {"claude": "models.json", "opencode": "models-opencode.json"}
 
 
 class ModelsError(Exception):
     pass
 
 
-def config_path():
+def config_path(provider=DEFAULT_PROVIDER):
     base = os.environ.get("LJS_CONFIG_DIR")
     if not base:
         xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
         base = os.path.join(xdg, "lj-stack")
-    return os.path.join(base, "models.json")
+    return os.path.join(base, PROVIDER_FILES[provider])
 
 
-def load_config(path=None):
+def load_config(path=None, provider=DEFAULT_PROVIDER):
     """Return the parsed user config, or None when there is none. Raises ModelsError if invalid."""
-    path = path or config_path()
+    path = path or config_path(provider)
     if not os.path.isfile(path):
         return None
     try:
@@ -44,13 +48,13 @@ def load_config(path=None):
             cfg = json.load(fh)
     except ValueError as e:
         raise ModelsError(f"{path}: invalid JSON: {e}")
-    errs = validate(cfg)
+    errs = validate(cfg, provider)
     if errs:
         raise ModelsError(f"{path} is invalid:\n  - " + "\n  - ".join(errs))
     return cfg
 
 
-def validate(cfg):
+def validate(cfg, provider=None):
     """Return a list of problems with a models config; empty means valid."""
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
@@ -59,6 +63,8 @@ def validate(cfg):
         errs.append("version must be 1")
     if cfg.get("provider", "claude") not in TIER_MODELS:
         errs.append(f"provider: one of {', '.join(TIER_MODELS)}")
+    elif provider and cfg.get("provider", provider) != provider:
+        errs.append(f"provider: {cfg['provider']!r} in a {provider} config file")
     if cfg.get("budget", "medium") not in BUDGETS:
         errs.append(f"budget: one of {', '.join(BUDGETS)}")
     avail = cfg.get("available")
@@ -89,7 +95,7 @@ def shift(effort, budget):
     return EFFORTS[max(0, min(len(EFFORTS) - 1, i))]
 
 
-def resolve(provider="claude", cfg=None):
+def resolve(provider=DEFAULT_PROVIDER, cfg=None):
     """Return {role: {tier, model, effort, source}}; models missing from `available` become inherit."""
     cfg = cfg or {}
     budget = cfg.get("budget", "medium")
@@ -97,13 +103,14 @@ def resolve(provider="claude", cfg=None):
     out = {}
     for role, tier in ROLE_TIERS.items():
         model, effort = TIER_MODELS[provider][tier]
-        model, effort = model, shift(effort, budget)
+        effort = shift(effort, budget) if effort in EFFORTS else effort
         source = "default"
-        if avail is not None and model not in avail:
+        if avail is not None and model != INHERIT and model not in avail:
             model, source = INHERIT, "default-unavailable"
         ov = (cfg.get("overrides") or {}).get(role)
         if ov:
-            model, effort = ov.get("model", model), ov.get("effort", effort)
+            model = ov.get("model", model)
+            effort = ov.get("effort", effort) if effort in EFFORTS else effort
             source = "override"
         out[role] = {"tier": tier, "model": model, "effort": effort, "source": source}
     return out
@@ -121,10 +128,10 @@ def parse_role(spec):
     return role, out
 
 
-def merged_config(old, available, budget, roles, clear, reset):
+def merged_config(old, available, budget, roles, clear, reset, provider=DEFAULT_PROVIDER):
     cfg = {} if (reset or not old) else json.loads(json.dumps(old))
     cfg["version"] = 1
-    cfg["provider"] = cfg.get("provider", "claude")
+    cfg["provider"] = cfg.get("provider", provider)
     if available is not None:
         cfg["available"] = available
     if budget is not None:
@@ -139,42 +146,56 @@ def merged_config(old, available, budget, roles, clear, reset):
     return {k: cfg[k] for k in ("version", "provider", "budget", "available", "overrides") if k in cfg}
 
 
+def provider_of(a):
+    return getattr(a, "provider", None) or DEFAULT_PROVIDER
+
+
 def cmd_show(a):
-    cfg = load_config()
-    res = resolve("claude" if not cfg else cfg.get("provider", "claude"), cfg)
+    prov = provider_of(a)
+    cfg = load_config(provider=prov)
+    res = resolve(prov, cfg)
+    path = config_path(prov)
     if a.json:
-        print(json.dumps({"configured": cfg is not None, "path": config_path(),
-                          "budget": (cfg or {}).get("budget", "medium"), "roles": res}, indent=2))
+        out = {"configured": cfg is not None, "path": path,
+               "budget": (cfg or {}).get("budget", "medium"), "roles": res}
+        if prov != DEFAULT_PROVIDER:
+            out["provider"] = prov
+        print(json.dumps(out, indent=2))
         return 0
-    print(f"config: {config_path()} ({'present' if cfg else 'absent, defaults in use'})")
+    print(f"config: {path} ({'present' if cfg else 'absent, defaults in use'})")
     for role, r in res.items():
         print(f"  {role:<9} {r['tier']:<6} {r['model']:<10} {r['effort']:<7} {r['source']}")
+    if prov == "opencode":
+        print("  models are pinned in the agent files at install time: reinstall after a change")
     return 0
 
 
 def cmd_set(a):
-    old = load_config()
+    prov = provider_of(a)
+    old = load_config(provider=prov)
     cfg = merged_config(old, a.available.split(",") if a.available else None, a.budget,
-                        a.role, a.clear_role, a.reset)
-    errs = validate(cfg)
+                        a.role, a.clear_role, a.reset, prov)
+    errs = validate(cfg, prov)
     if errs:
         raise ModelsError("not written:\n  - " + "\n  - ".join(errs))
-    path = config_path()
+    path = config_path(prov)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
         json.dump(cfg, fh, indent=2)
         fh.write("\n")
     print(f"✓ wrote {path}")
-    return cmd_show(type("A", (), {"json": False}))
+    return cmd_show(type("A", (), {"json": False, "provider": prov}))
 
 
 def add_parser(sub):
     p = sub.add_parser("models", help="show or set the model per role")
     ms = p.add_subparsers(dest="models_cmd", required=True)
     s = ms.add_parser("show")
+    s.add_argument("--provider", choices=sorted(TIER_MODELS), help="default: claude")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_show)
     s = ms.add_parser("set")
+    s.add_argument("--provider", choices=sorted(TIER_MODELS), help="default: claude")
     s.add_argument("--available", help="comma-separated models confirmed to exist (never guess)")
     s.add_argument("--budget", choices=BUDGETS)
     s.add_argument("--role", action="append", default=[], help="role=model[:effort]")
