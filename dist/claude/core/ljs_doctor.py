@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import ljs
+import ljs_lint
 import ljs_models
 import ljs_setup
 
@@ -62,6 +63,7 @@ def checks(root):
         elif needs:
             add("baseline", OK, base)
         node_checks(root, lad, add)
+        lint_checks(root, lad, add)
         prot = lad.get("protected_paths") or []
         if prot:
             add("guard", *guard_probe(root, prot))
@@ -95,6 +97,26 @@ def checks(root):
     except ljs_models.ModelsError as e:
         add("models", FAIL, str(e))
     return out
+
+
+def lint_checks(root, lad, add):
+    """Warn (never fail) about custom lint rules without green proof, without a lint-rules layer, or not wired."""
+    rules = [r for r in lad.get("lint_rules") or [] if r.get("engine") != "config"]
+    for r in rules:
+        if not r.get("adopted") and not (r.get("proof") or {}).get("green"):
+            add(f"lint rule {r['id']}", WARN, "no green proof: run `ljs lint test " + r["id"] + "`")
+            continue
+        if r.get("adopted") or not r.get("dir"):
+            continue
+        try:
+            _, sc = ljs_lint.read_scaffold(r["engine"])
+            ok, msg = ljs_lint.verify_rule(root, r, sc)
+        except Exception as e:
+            ok, msg = False, str(e)
+        add(f"lint rule {r['id']}", OK if ok else WARN, msg if ok else f"not wired: {msg}; see `ljs lint wire {r['id']} --verify`")
+    names = {v.get("name") for v in lad["layers"].values()}
+    if any(r["engine"] not in ("grep",) for r in rules) and "lint-rules" not in names:
+        add("lint-rules layer", WARN, "rules are registered but no lint-rules layer runs their tests: `ljs lint wire <id> --verify`")
 
 
 def dirty_paths(root):

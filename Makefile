@@ -1,9 +1,13 @@
 PYTHON ?= python3
 
-.PHONY: test lint-strings build check-drift validate-claude
+.PHONY: test test-integration lint-strings build check-drift validate-claude
 
 test: lint-strings check-drift
 	$(PYTHON) -m unittest discover -s tests -v
+
+# Needs network, go, npm (builds plugins, runs npm install).
+test-integration:
+	LJS_INTEGRATION=1 $(PYTHON) -m unittest tests.test_lint_integration -v
 
 # DoD: no project-specific strings in shipped code.
 lint-strings:

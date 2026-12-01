@@ -15,7 +15,7 @@ import time
 import ljs
 
 DEFAULT_PROTECTED = ["**/.env", "**/*.pem"]
-KEY_ORDER = ("version", "packs", "checks", "protected_paths", "layers", "default_verify", "policy")
+KEY_ORDER = ("version", "packs", "checks", "protected_paths", "layers", "default_verify", "lint_rules", "policy")
 RULE_WORDS = re.compile(r"\b(must|never|always|do not|don't|should not|only|avoid|no\b|prefer|required)", re.I)
 CHECKBOX = re.compile(r"^\[[ xX]\]\s*")
 HEADING = re.compile(r"^#{1,6}\s+(.*)$")
@@ -309,6 +309,9 @@ def dump(lad):
         if k == "layers":
             body = ",\n".join(f"    {json.dumps(n)}: {j(spec)}" for n, spec in v.items())
             rows.append('  "layers": {\n' + body + "\n  }")
+        elif k == "lint_rules" and v:
+            body = ",\n".join(f"    {j(r)}" for r in v)
+            rows.append('  "lint_rules": [\n' + body + "\n  ]")
         else:
             rows.append(f"  {json.dumps(k)}: {j(v)}")
     return "{\n" + ",\n".join(rows) + "\n}\n"

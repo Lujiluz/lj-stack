@@ -1,0 +1,32 @@
+package plugins
+
+import (
+	"github.com/golangci/plugin-module-register/register"
+	"golang.org/x/tools/go/analysis"
+
+	"{module}/{pkg}"
+)
+
+func init() {
+	register.Plugin("{id}", new{Pkg})
+}
+
+type {camel}Plugin struct {
+	cfg {pkg}.Config
+}
+
+func new{Pkg}(conf any) (register.LinterPlugin, error) {
+	cfg, err := register.DecodeSettings[{pkg}.Config](conf)
+	if err != nil {
+		return nil, err
+	}
+	return &{camel}Plugin{cfg: cfg}, nil
+}
+
+func (p *{camel}Plugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
+	return []*analysis.Analyzer{{pkg}.New(p.cfg)}, nil
+}
+
+func (*{camel}Plugin) GetLoadMode() string {
+	return register.LoadModeSyntax
+}

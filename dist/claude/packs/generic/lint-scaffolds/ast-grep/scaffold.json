@@ -1,0 +1,17 @@
+{
+  "engine": "ast-grep",
+  "dir": ".ljs/lint",
+  "files": {
+    "rule.yml.tmpl": "{dir}/rules/{id}.yml",
+    "rule-test.yml.tmpl": "{dir}/rule-tests/{id}-test.yml"
+  },
+  "once": {"sgconfig.yml.tmpl": "{dir}/sgconfig.yml"},
+  "paths": [".ljs/lint/**"],
+  "test": "sg test -c {dir}/sgconfig.yml --skip-snapshot-tests",
+  "suite": "sg test -c {dir}/sgconfig.yml --skip-snapshot-tests",
+  "scan": "sg scan -c {dir}/sgconfig.yml --format sarif",
+  "red_pattern": "\\[Missing\\]",
+  "cases": {"kind": "ast-grep", "root": "{dir}/rule-tests/{id}-test.yml"},
+  "verify": {"kind": "ast-grep-test", "id": "{id}"},
+  "match": "{id}"
+}

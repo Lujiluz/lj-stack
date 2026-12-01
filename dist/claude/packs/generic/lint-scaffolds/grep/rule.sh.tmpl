@@ -1,0 +1,14 @@
+#!/bin/sh
+# {id}: prints "file:line: message ({id})" per finding and always exits 0.
+# No arguments: scans the tracked files outside .ljs/.
+if [ "$#" -eq 0 ]; then
+  git ls-files | grep -v '^\.ljs/' | while IFS= read -r f; do sh "$0" "$f"; done
+  exit 0
+fi
+for f in "$@"; do
+  [ -f "$f" ] || continue
+  grep -nE '__ljs_placeholder__' "$f" 2>/dev/null | while IFS= read -r l; do
+    printf '%s:%s: %s (%s)\n' "$f" "${l%%:*}" {desc_sh} '{id}'
+  done
+done
+exit 0

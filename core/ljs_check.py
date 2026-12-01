@@ -207,7 +207,9 @@ def check_suppress(ctx, rules, v, w):
 
 def check_weakening(ctx):
     v, w = [], []
-    gates = [ljs.STATE_DIR + "/ladder.json"] + [g for p in ctx.packs for g in p.get("gate_files", [])]
+    gates = [ljs.STATE_DIR + "/ladder.json", ljs.STATE_DIR + "/lint/**"] \
+        + [g for p in ctx.packs for g in p.get("gate_files", [])] \
+        + [g for r in ctx.lad.get("lint_rules", []) for g in r.get("paths", [])]
     for path, st in sorted(ctx.changes.items()):
         if st in ("M", "D") and ljs.matches_any(path, gates):
             split(ctx, v, w, path, f"weakening: gate file {path} {'deleted' if st == 'D' else 'modified'}")

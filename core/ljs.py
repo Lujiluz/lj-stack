@@ -67,6 +67,8 @@ DEFAULT_POLICY = {
     "orchestrator_no_edit": True,
 }
 CHECKS = ("weakening", "comments", "toplevel", "pin")
+LINT_ENGINES = ("config", "golangci-analyzer", "eslint-rule", "ast-grep", "grep")
+LINT_ID = re.compile(r"^[a-z][a-z0-9-]*$")
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 LINE_FINDING = re.compile(r"^(?P<file>[\w./@+-]+\.\w+):(?P<line>\d+)(?::\d+)?:?\s*(?P<msg>.+)$")
@@ -172,6 +174,42 @@ def validate_ladder(lad, finding_parsers=None, coverage_re=None):
     bad = [c for c in lad.get("checks", []) if c not in CHECKS]
     if bad:
         errs.append(f"checks: unknown {', '.join(bad)}; known: {', '.join(CHECKS)}")
+    return errs + validate_lint_rules(lad.get("lint_rules"), layers)
+
+
+def validate_lint_rules(rules, layers):
+    """Problems with the optional `lint_rules` registry; empty means valid."""
+    if rules is None:
+        return []
+    if not isinstance(rules, list):
+        return ["lint_rules: must be a list"]
+    errs, seen = [], set()
+    for i, r in enumerate(rules):
+        where = f"lint_rules[{i}]"
+        if not isinstance(r, dict):
+            errs.append(f"{where}: must be an object")
+            continue
+        rid = r.get("id")
+        if not isinstance(rid, str) or not LINT_ID.match(rid):
+            errs.append(f"{where}.id: lowercase letters, digits and dashes, starting with a letter")
+        elif rid in seen:
+            errs.append(f"{where}.id: duplicate {rid!r}")
+        else:
+            seen.add(rid)
+        if r.get("engine") not in LINT_ENGINES:
+            errs.append(f"{where}.engine: one of {', '.join(LINT_ENGINES)}")
+        paths = r.get("paths", [])
+        if not isinstance(paths, list) or not all(isinstance(x, str) and x for x in paths):
+            errs.append(f"{where}.paths: must be a list of globs")
+        for k in ("desc", "test", "match", "cases", "dir"):
+            if k in r and not (isinstance(r[k], str) and r[k]):
+                errs.append(f"{where}.{k}: non-empty string")
+        if r.get("layer") is not None and r["layer"] not in layers:
+            errs.append(f"{where}.layer: unknown layer {r['layer']!r}")
+        proof = r.get("proof", {})
+        if not isinstance(proof, dict) or not all(k in ("red", "green") and isinstance(v, str)
+                                                  for k, v in proof.items()):
+            errs.append(f"{where}.proof: object with string red/green")
     return errs
 
 
@@ -626,6 +664,46 @@ def make_baseline(root, lad):
     return base
 
 
+def accept_findings(root, layer, match):
+    """Move current findings of `layer` whose key contains `match` into its baseline; refuse any other new ones."""
+    lad = load_ladder(root)
+    spec = lad["layers"].get(layer)
+    if not spec or spec.get("mode") != "no-new-findings":
+        die(f"layer {layer} is not a no-new-findings layer")
+    base = load_baseline(root)
+    if base is None:
+        die("no baseline yet: run `ljs baseline` (or `ljs start`) first")
+    parse = lad["_packs"]["finding_parsers"][spec.get("parser", "lines")]
+    found = set()
+    for i, c in enumerate(spec["run"]):
+        rc, out, log = run_shell(root, c, f"accept-{layer}-{i}.log")
+        got = apply_parser(parse, out, root)
+        if got is None or (rc != 0 and not got):
+            die(f"{layer} `{c}` gave no parseable findings (exit {rc}); nothing accepted (log: {log})")
+        found |= got
+    old = set(base["findings"].get(layer, []))
+    new = found - old
+    active = [f for f in load(root).get("features", []) if f.get("status") == "in_progress"]
+    skip = set()
+    if active and active[0].get("base_sha"):
+        skip = set(changed_files(root, active[0]["base_sha"]))
+    mine = {k for k in new if k.split(": ", 1)[0] in skip}
+    cocok = {k for k in new - mine if match in k}
+    other = new - mine - cocok
+    if other:
+        die(f"{len(other)} new finding(s) in {layer} do not match '{match}', fix them first:\n  "
+            + "\n  ".join(sorted(other)[:20]))
+    base["findings"][layer] = sorted(old | cocok)
+    base.setdefault("accepted", []).append({"layer": layer, "rule": match, "count": len(cocok),
+                                            "sha": short_sha(root), "date": today().isoformat()})
+    with open(baseline_path(root), "w") as f:
+        json.dump(base, f, indent=2)
+    if active and cocok:
+        note = f" Accepted {len(cocok)} existing finding(s) of {match} into {layer} baseline {today().isoformat()}."
+        update_feature(root, active[0]["id"], lambda f: f.update(notes=(f.get("notes", "") + note).strip()))
+    return sorted(cocok), sorted(mine)
+
+
 def evidence_line(layer, what, result, sha, fp):
     return f"{today().isoformat()}: {layer} {what} — {result} @ {sha} tree:{fp}"
 
@@ -1069,11 +1147,13 @@ def build_parser():
     s.add_argument("id")
     s.set_defaults(fn=cmd_context)
     import ljs_doctor
+    import ljs_lint
     import ljs_models
     import ljs_setup
     ljs_setup.add_parser(sub)
     ljs_models.add_parser(sub)
     ljs_doctor.add_parser(sub)
+    ljs_lint.add_parser(sub)
     return p
 
 

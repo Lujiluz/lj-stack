@@ -1,0 +1,15 @@
+{
+  "engine": "grep",
+  "dir": ".ljs/lint",
+  "files": {
+    "rule.sh.tmpl": "{dir}/{id}.sh",
+    "bad.txt.tmpl": "{dir}/{id}/bad/sample.txt",
+    "good.txt.tmpl": "{dir}/{id}/good/sample.txt"
+  },
+  "paths": [".ljs/lint/**"],
+  "scan": "sh {dir}/{id}.sh",
+  "red_pattern": "bad fixture without finding",
+  "cases": {"kind": "grep", "root": "{dir}/{id}"},
+  "verify": {"kind": "grep-script", "id": "{id}"},
+  "match": "({id})"
+}

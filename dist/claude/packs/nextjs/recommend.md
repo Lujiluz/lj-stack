@@ -16,6 +16,6 @@ vitest + `@vitest/coverage-v8` (`ljs setup testrunner vitest`). Env `node` for p
 ## Things to adopt deliberately
 
 - Prettier: not proposed unless the repo already has a config.
-- Custom eslint rules for project conventions: see the custom lint skill (later phase).
+- Custom eslint rules for project conventions: use the `ljs-lint-create` skill (`eslint-rule` engine, or `no-restricted-imports` / `no-restricted-syntax` in config first).
 - Fixing a mismatch such as `eslint-config-next` vs `next`: do it through the loop, not by hand in setup.
 - Next config flags like `ignoreBuildErrors` are flagged by `ljs check` as weakening.

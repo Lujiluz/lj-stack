@@ -1,0 +1,6 @@
+import {camel} from "./{dir}/{id}.mjs";
+
+{
+  plugins: { local: { rules: { "{id}": {camel} } } },
+  rules: { "local/{id}": "error" },
+}

@@ -1,0 +1,16 @@
+{
+  "engine": "eslint-rule",
+  "dir": "eslint-rules",
+  "files": {
+    "rule.mjs.tmpl": "{dir}/{id}.mjs",
+    "rule.test.js.tmpl": "{dir}/{id}.test.js"
+  },
+  "paths": ["{dir}/{id}.mjs", "{dir}/{id}.test.js"],
+  "test": "npx --no -- vitest run {dir}/{id}.test.js",
+  "suite": "npx --no -- vitest run {dir}",
+  "red_pattern": "Should have \\d+ errors? but had 0",
+  "cases": {"kind": "vitest-json"},
+  "wire": [{"file": "eslint.config.*", "snippet": "eslint.snippet"}],
+  "verify": {"kind": "eslint-print-config", "id": "{id}"},
+  "match": "local/{id}"
+}

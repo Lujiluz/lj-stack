@@ -1,0 +1,34 @@
+package {pkg}
+
+import (
+	"go/ast"
+
+	"golang.org/x/tools/go/analysis"
+)
+
+type Config struct {
+	Max int `json:"max"`
+}
+
+type runner struct {
+	cfg Config
+}
+
+func New(cfg Config) *analysis.Analyzer {
+	r := runner{cfg: cfg}
+	return &analysis.Analyzer{
+		Name: "{pkg}",
+		Doc:  {desc_go},
+		Run:  r.run,
+	}
+}
+
+func (r runner) run(pass *analysis.Pass) (any, error) {
+	for _, f := range pass.Files {
+		if ast.IsGenerated(f) {
+			continue
+		}
+		// inspect f here and report with pass.Reportf(pos, "message")
+	}
+	return nil, nil
+}

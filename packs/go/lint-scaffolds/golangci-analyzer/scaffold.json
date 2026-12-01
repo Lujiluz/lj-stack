@@ -1,0 +1,25 @@
+{
+  "engine": "golangci-analyzer",
+  "dir": "tools/lint",
+  "files": {
+    "plugin.go.tmpl": "{dir}/plugin_{pkg}.go",
+    "analyzer.go.tmpl": "{dir}/{pkg}/{pkg}.go",
+    "analyzer_test.go.tmpl": "{dir}/{pkg}/{pkg}_test.go",
+    "bad.go.tmpl": "{dir}/{pkg}/testdata/src/bad/x.go",
+    "good.go.tmpl": "{dir}/{pkg}/testdata/src/good/x.go",
+    "opts.go.tmpl": "{dir}/{pkg}/testdata/src/opts/x.go"
+  },
+  "once": {"go.mod.tmpl": "{dir}/go.mod"},
+  "paths": ["{dir}/{pkg}/**", "{dir}/plugin_{pkg}.go"],
+  "test": "cd {dir} && go test ./{pkg}/...",
+  "suite": "cd {dir} && go test ./...",
+  "red_pattern": "no diagnostic was reported matching",
+  "cases": {"kind": "go-want", "root": "{dir}/{pkg}/testdata/src"},
+  "wire": [
+    {"file": ".custom-gcl.yml", "snippet": "custom-gcl.snippet"},
+    {"file": ".golangci.yml", "snippet": "golangci.snippet"}
+  ],
+  "verify": {"kind": "golangci-linters", "id": "{id}"},
+  "match": "({id})",
+  "post": "in {dir}: go get github.com/golangci/plugin-module-register golang.org/x/tools && go mod tidy (needs network: ask the user first)"
+}
