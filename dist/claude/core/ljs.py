@@ -408,7 +408,31 @@ def matches_any(path, globs):
 # ---------------------------------------------------------------- findings
 
 def strip_path_prefix(path):
+    path = re.sub(r"^file://", "", path)
     return re.sub(r"^(?:\./)+", "", path)
+
+
+def relativize(found, root):
+    """Make finding keys root-relative (also via realpath) with forward slashes."""
+    if not root:
+        return found
+    prefixes = {os.path.abspath(root), os.path.realpath(root)}
+    out = set()
+    for key in found:
+        for pre in prefixes:
+            pre = pre.replace("\\", "/").rstrip("/") + "/"
+            norm = key.replace("\\", "/")
+            if norm.startswith(pre):
+                key = norm[len(pre):]
+                break
+        out.add(key)
+    return out
+
+
+def apply_parser(parser, out, root):
+    """Run a findings parser; None (output not in the expected format) is kept as None."""
+    found = parser(out)
+    return None if found is None else relativize(found, root)
 
 
 def parse_lines(text):
@@ -579,7 +603,10 @@ def make_baseline(root, lad):
             found = set()
             for i, c in enumerate(spec["run"]):
                 rc, out, log = run_shell(root, c, f"baseline-{layer}-{i}.log")
-                got = parse(out)
+                got = apply_parser(parse, out, root)
+                if got is None:
+                    die(f"{layer} `{c}` output not parseable by {spec.get('parser', 'lines')} "
+                        f"(wrong formatter?) — baseline NOT recorded (log: {log})")
                 if rc != 0 and not got:
                     die(f"{layer} `{c}` exited {rc} with no parseable findings — tool error, "
                         f"baseline NOT recorded (log: {log})")
@@ -611,11 +638,14 @@ def add_evidence(f, layer, fp, lines):
     f["evidence"] = [e for e in f.get("evidence", []) if not same(e)] + lines
 
 
-def judge(spec, layer, rc, out, base, packs=None):
+def judge(spec, layer, rc, out, base, packs=None, root=None):
     """Return the result string of one command; it passes iff it starts with `exit 0` or `PASS`."""
     parsers = (packs or {}).get("finding_parsers", FINDING_PARSERS)
     if spec.get("mode") == "no-new-findings":
-        found = parsers[spec.get("parser", "lines")](out)
+        pname = spec.get("parser", "lines")
+        found = apply_parser(parsers[pname], out, root)
+        if found is None:
+            return f"FAIL output not parseable by {pname} (wrong formatter?)"
         if rc != 0 and not found:
             return f"FAIL exit {rc} with no parseable findings (tool error?)"
         if base is None:
@@ -670,7 +700,7 @@ def run_layer(root, lad, f, layer, cmd_override=None, emit=None):
     for i, c in enumerate(cmds):
         label = (f"{name}[{i}]" if len(cmds) > 1 else name) if name else c
         rc, out, log = run_shell(root, c, f"{f['id']}-{layer}-{i}.log")
-        result = judge(spec, layer, rc, out, base, lad.get("_packs"))
+        result = judge(spec, layer, rc, out, base, lad.get("_packs"), root)
         if not result.startswith(("exit 0", "PASS")) and rc != 0 and retries:
             reruns = [run_shell(root, c, f"{f['id']}-{layer}-{i}-rerun{k}.log")[0]
                       for k in range(1, retries + 1)]

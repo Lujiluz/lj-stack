@@ -1,6 +1,6 @@
 {
   "name": "lj-stack",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Provider-agnostic verified agent loop: ljs CLI, code/qa/reviewer roles, edit guard.",
   "author": {
     "name": "lj-stack"

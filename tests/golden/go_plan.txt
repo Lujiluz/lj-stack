@@ -1,0 +1,6 @@
+  S1: go build ./...   [pack go]
+  S2: go vet ./...   [pack go]
+  S3: make lint   [repo (make lint)]
+  B1: go test -race -count=1 -coverprofile=$LJS_TMP/cover.out ./... && go tool cover -func=$LJS_TMP/cover.out   [pack go]
+  A2: govulncheck -format json ./...   [pack go]
+  checks: ['pin']  protected: ['**/.env', '**/*.pem', 'internal/store/**']

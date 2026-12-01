@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(ROOT, "core"))
 import ljs_models  # noqa: E402
 
 OUT = os.path.join(ROOT, "dist", "claude")
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 TOOLS = {
     "read": ["Read"],

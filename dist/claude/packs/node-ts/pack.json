@@ -1,0 +1,274 @@
+{
+  "name": "node-ts",
+  "detect": [
+    "package.json"
+  ],
+  "detect_all": [
+    {
+      "file": [
+        "tsconfig.json"
+      ],
+      "dep": [
+        "typescript",
+        "eslint"
+      ]
+    }
+  ],
+  "gate_files": [
+    "**/eslint.config.*",
+    "**/.eslintrc",
+    "**/.eslintrc.*",
+    "**/.eslintignore",
+    "**/tsconfig*.json",
+    "**/vitest.config.*",
+    "**/vitest.workspace.*",
+    "**/vite.config.*",
+    "**/jest.config.*",
+    "**/.prettierrc*",
+    "**/prettier.config.*",
+    ".npmrc"
+  ],
+  "gate_keys": [
+    {
+      "file": "package.json",
+      "keys": [
+        "scripts.lint",
+        "scripts.test",
+        "scripts.typecheck",
+        "scripts.build",
+        "eslintConfig",
+        "jest",
+        "prettier"
+      ]
+    }
+  ],
+  "weakening": {
+    "test_globs": [
+      "**/*.test.ts",
+      "**/*.test.tsx",
+      "**/*.test.js",
+      "**/*.test.jsx",
+      "**/*.test.mts",
+      "**/*.test.cts",
+      "**/*.spec.ts",
+      "**/*.spec.tsx",
+      "**/*.spec.js",
+      "**/*.spec.jsx",
+      "**/*.spec.mts",
+      "**/*.spec.cts",
+      "**/__tests__/**"
+    ],
+    "skip": "\\b(?:it|test|describe|suite|context)\\.(?:skip|todo|only|skipIf|runIf|fails)\\b|\\bx(?:it|test|describe)\\(|\\bf(?:it|describe)\\(",
+    "test_func": "^\\s*(?:it|test)(?:\\.\\w+)*\\(\\s*['\\\"`]([^'\\\"`]+)['\\\"`]",
+    "assertion": "\\bexpect\\s*\\(|\\bassert(?:\\.\\w+)?\\s*\\(",
+    "suppress": [
+      {
+        "globs": [
+          "**/*.ts",
+          "**/*.tsx",
+          "**/*.js",
+          "**/*.jsx",
+          "**/*.mts",
+          "**/*.cts",
+          "**/*.mjs",
+          "**/*.cjs"
+        ],
+        "pattern": "(?://|/\\*)\\s*eslint-disable(?:-next-line|-line)?\\b",
+        "what": "eslint-disable"
+      },
+      {
+        "globs": [
+          "**/*.ts",
+          "**/*.tsx",
+          "**/*.js",
+          "**/*.jsx",
+          "**/*.mts",
+          "**/*.cts",
+          "**/*.mjs",
+          "**/*.cjs"
+        ],
+        "pattern": "/\\*\\s*eslint\\s+[^*]*:\\s*(?:[\\\"']?off[\\\"']?|0)\\b",
+        "what": "eslint rule turned off inline"
+      },
+      {
+        "globs": [
+          "**/*.ts",
+          "**/*.tsx",
+          "**/*.js",
+          "**/*.jsx",
+          "**/*.mts",
+          "**/*.cts",
+          "**/*.mjs",
+          "**/*.cjs"
+        ],
+        "pattern": "//\\s*@ts-(?:ignore|nocheck|expect-error)\\b",
+        "what": "ts-ignore"
+      },
+      {
+        "globs": [
+          "**/*.ts",
+          "**/*.tsx",
+          "**/*.js",
+          "**/*.jsx",
+          "**/*.mts",
+          "**/*.cts",
+          "**/*.mjs",
+          "**/*.cjs"
+        ],
+        "pattern": "\\bas\\s+any\\b",
+        "what": "as any",
+        "level": "warn"
+      }
+    ],
+    "warn_files": [
+      "**/__snapshots__/**",
+      "**/*.snap"
+    ]
+  },
+  "default_checks": [],
+  "recommend": [
+    {
+      "if": {
+        "file": [
+          "package-lock.json"
+        ]
+      },
+      "protect": "package-lock.json",
+      "why": "lockfile: change it through the package manager"
+    },
+    {
+      "if": {
+        "file": [
+          "pnpm-lock.yaml"
+        ]
+      },
+      "protect": "pnpm-lock.yaml",
+      "why": "lockfile: change it through the package manager"
+    },
+    {
+      "if": {
+        "file": [
+          "yarn.lock"
+        ]
+      },
+      "protect": "yarn.lock",
+      "why": "lockfile: change it through the package manager"
+    },
+    {
+      "if": {
+        "file": [
+          "bun.lock"
+        ]
+      },
+      "protect": "bun.lock",
+      "why": "lockfile: change it through the package manager"
+    }
+  ],
+  "parsers": [
+    "eslint-json",
+    "npm-audit"
+  ],
+  "layers": {
+    "S1": {
+      "run": [
+        "{exec} tsc --noEmit"
+      ],
+      "mode": "exit",
+      "if": {
+        "file": [
+          "tsconfig.json"
+        ]
+      }
+    },
+    "S2": {
+      "run": [
+        "{exec} prettier --check ."
+      ],
+      "mode": "exit",
+      "if": {
+        "detect": [
+          "prettier"
+        ]
+      }
+    },
+    "S3": {
+      "run": [
+        "{exec} eslint -f json ."
+      ],
+      "mode": "no-new-findings",
+      "parser": "eslint-json",
+      "if": {
+        "detect": [
+          "eslint"
+        ]
+      },
+      "prefer": {
+        "script": [
+          {
+            "name": "lint",
+            "match": "^eslint(\\s[^&|;]*)?$",
+            "append": "-f json"
+          }
+        ]
+      }
+    },
+    "B1": [
+      {
+        "if": {
+          "dep": [
+            "vitest"
+          ]
+        },
+        "run": [
+          "{exec} vitest run --coverage.enabled --coverage.reporter=text-summary --coverage.reportsDirectory=$LJS_TMP/coverage"
+        ],
+        "mode": "exit",
+        "coverage": {
+          "parser": "istanbul-summary",
+          "bar": 0
+        }
+      },
+      {
+        "if": {
+          "dep": [
+            "jest"
+          ]
+        },
+        "run": [
+          "{exec} jest --ci --coverage --coverageReporters=text-summary --coverageDirectory=$LJS_TMP/coverage"
+        ],
+        "mode": "exit",
+        "coverage": {
+          "parser": "istanbul-summary",
+          "bar": 0
+        }
+      }
+    ],
+    "A2": [
+      {
+        "if": {
+          "file": [
+            "package-lock.json"
+          ]
+        },
+        "run": [
+          "npm audit --omit=dev --json"
+        ],
+        "mode": "no-new-findings",
+        "parser": "npm-audit"
+      },
+      {
+        "if": {
+          "file": [
+            "pnpm-lock.yaml"
+          ]
+        },
+        "run": [
+          "pnpm audit --prod --json"
+        ],
+        "mode": "no-new-findings",
+        "parser": "npm-audit"
+      }
+    ]
+  }
+}

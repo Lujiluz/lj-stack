@@ -1,0 +1,18 @@
+
+ RUN  v5.1.2 /repo
+      Coverage enabled with v8
+
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  00:18:56
+   Duration  152ms (worker 42%, transform 34%, import 18%, tests 5%)
+
+ % Coverage report from v8
+
+=============================== Coverage summary ===============================
+Statements   : 100% ( 2/2 )
+Branches     : 100% ( 0/0 )
+Functions    : 100% ( 1/1 )
+Lines        : 100% ( 1/1 )
+================================================================================

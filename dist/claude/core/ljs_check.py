@@ -4,12 +4,14 @@ Always on: features integrity and weakening (deleted/emptied tests, added skips,
 touched gate files). Opt-in through ladder `checks`: comments, toplevel, pin.
 A weakening hit turns into a warning when an attempt's justification names the path.
 """
+import json
 import os
 import re
 import subprocess
 
 import ljs
 
+MISSING = object()
 ADDED_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -155,6 +157,54 @@ def split(ctx, v, w, path, msg):
 
 # ---------------------------------------------------------------- rules
 
+def dotted(obj, key):
+    """Value at a dotted key path, or the MISSING sentinel."""
+    for part in key.split("."):
+        if not isinstance(obj, dict) or part not in obj:
+            return MISSING
+        obj = obj[part]
+    return obj
+
+
+def check_gate_keys(ctx, gk, v, w):
+    """Compare chosen JSON keys of one file against base; a new key only warns."""
+    path = gk["file"]
+    if ctx.changes[path] == "D":
+        split(ctx, v, w, path, f"weakening: gate file {path} deleted")
+        return
+    try:
+        new = json.loads(ctx.new_text(path))
+        old = json.loads(ctx.old_text(path)) if ctx.changes[path] != "A" else {}
+    except ValueError:
+        split(ctx, v, w, path, f"weakening: {path} is not valid JSON")
+        return
+    for key in gk["keys"]:
+        a, b = dotted(old, key), dotted(new, key)
+        if a == b:
+            continue
+        if a is MISSING:
+            w.append(f"weakening: {path} adds {key}")
+        else:
+            split(ctx, v, w, path, f"weakening: {path} changes {key}")
+
+
+def check_suppress(ctx, rules, v, w):
+    """Flag files where a suppression pattern appears more often than at base."""
+    for rule in rules:
+        rx = re.compile(rule["pattern"])
+        for path, st in sorted(ctx.changes.items()):
+            if st == "D" or not ljs.matches_any(path, rule["globs"]):
+                continue
+            more = len(rx.findall(ctx.new_text(path))) - (len(rx.findall(ctx.old_text(path))) if st == "M" else 0)
+            if more <= 0:
+                continue
+            msg = f"weakening: {path} adds {rule['what']}"
+            if rule.get("level") == "warn":
+                w.append(msg)
+            else:
+                split(ctx, v, w, path, msg)
+
+
 def check_weakening(ctx):
     v, w = [], []
     gates = [ljs.STATE_DIR + "/ladder.json"] + [g for p in ctx.packs for g in p.get("gate_files", [])]
@@ -162,9 +212,16 @@ def check_weakening(ctx):
         if st in ("M", "D") and ljs.matches_any(path, gates):
             split(ctx, v, w, path, f"weakening: gate file {path} {'deleted' if st == 'D' else 'modified'}")
     for p in ctx.packs:
+        for gk in p.get("gate_keys", []):
+            if gk["file"] in ctx.changes:
+                check_gate_keys(ctx, gk, v, w)
         wk = p.get("weakening")
         if not wk:
             continue
+        for path, st in sorted(ctx.changes.items()):
+            if ljs.matches_any(path, wk.get("warn_files", [])):
+                w.append(f"weakening: {path} changed (review it)")
+        check_suppress(ctx, wk.get("suppress", []), v, w)
         skip = re.compile(wk["skip"]) if wk.get("skip") else None
         func = re.compile(wk["test_func"], re.M) if wk.get("test_func") else None
         asrt = re.compile(wk["assertion"]) if wk.get("assertion") else None

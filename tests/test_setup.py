@@ -200,6 +200,40 @@ class Conventions(Proj):
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".ljs", "conventions.md")))
         self.assertIn("not written", out)
 
+    def test_prose_sentences_and_extra_sources(self):
+        self.write("CLAUDE.md", "# Style\n\nWe like tea. Prefer small functions. Never use globals!\n"
+                   "Do not mock the DB, it is slow and this sentence is far too long to be a rule "
+                   + "x" * 200 + ".\n\n```\nNever in code block.\n```\n")
+        self.write(".github/copilot-instructions.md", "Avoid default exports.\n")
+        self.write(".cursorrules", "Always add tests.\n")
+        self.ljs("setup", "conventions")
+        text = read_text(os.path.join(self.repo, ".ljs", "conventions.md"))
+        for want in ("- [ ] Prefer small functions.", "- [ ] Never use globals!", "- [ ] Avoid default exports.",
+                     "- [ ] Always add tests."):
+            self.assertIn(want, text)
+        self.assertNotIn("tea", text)
+        self.assertNotIn("code block", text)
+        self.assertNotIn("too long", text)
+
+    def test_pack_conventions_only_on_flag(self):
+        self.write("package.json", json.dumps({"dependencies": {"next": "16.0.0"}}))
+        self.write("next.config.mjs", "export default {}\n")
+        self.write("CLAUDE.md", "- Never x\n")
+        self.ljs("setup", "conventions")
+        self.assertNotIn("pack nextjs", read_text(os.path.join(self.repo, ".ljs", "conventions.md")))
+        self.ljs("setup", "conventions", "--force", "--pack-conventions")
+        text = read_text(os.path.join(self.repo, ".ljs", "conventions.md"))
+        self.assertIn("## Stack (pack nextjs)", text)
+        self.assertIn("- [ ] Never x", text)
+        self.assertIn("server components by default", text)
+
+    def test_pack_conventions_do_not_overwrite_existing(self):
+        self.write("package.json", json.dumps({"dependencies": {"next": "16.0.0"}}))
+        self.write("next.config.mjs", "export default {}\n")
+        self.write(".ljs/conventions.md", "mine\n")
+        self.ljs("setup", "conventions", "--pack-conventions")
+        self.assertEqual(read_text(os.path.join(self.repo, ".ljs", "conventions.md")), "mine\n")
+
 
 class Models(Proj):
     def test_defaults_match_tiers(self):
@@ -275,6 +309,107 @@ class Doctor(Proj):
         rc, out, _ = self.ljs("doctor")
         self.assertEqual(rc, 1)
         self.assertIn("✗ layer S1", out)
+
+
+class NodeDoctor(Proj):
+    def node_repo(self):
+        self.write("package.json", json.dumps({"name": "x", "devDependencies": {"eslint": "9"}}))
+        self.write("package-lock.json", "{}")
+        self.write("pnpm-lock.yaml", "")
+        self.write("tsconfig.json", "{}")
+        subprocess.run(["git", "-C", self.repo, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i",
+                        "--allow-empty"], check=True)
+
+    def doctor(self):
+        rc, out, _ = self.ljs("doctor", "--json")
+        return rc, {r["check"]: r for r in json.loads(out)}
+
+    def test_node_warnings_do_not_fail(self):
+        self.node_repo()
+        self.ljs("setup", "apply", "--set", "S1=true", "--skip", "S3", "--skip", "A2")
+        rc, res = self.doctor()
+        self.assertEqual(rc, 0, res)
+        self.assertEqual(res["node deps"]["status"], "warn")
+        self.assertIn("several lockfiles", res["node"]["message"])
+        self.assertEqual(res["gate files"]["status"], "warn")
+        self.assertIn("tsconfig.json", res["gate files"]["message"])
+
+    def test_committed_gate_files_are_quiet(self):
+        self.node_repo()
+        self.ljs("setup", "apply", "--set", "S1=true", "--skip", "S3", "--skip", "A2")
+        subprocess.run(["git", "-C", self.repo, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "s"],
+                       check=True)
+        rc, res = self.doctor()
+        self.assertNotIn("gate files", res)
+
+    def test_go_repo_has_no_node_checks(self):
+        self.write("go.mod", "module x\n\ngo 1.26\n")
+        self.ljs("setup", "apply", "--set", "S1=true", "--skip", "S3", "--skip", "B1", "--skip", "A2")
+        rc, res = self.doctor()
+        self.assertFalse([k for k in res if k.startswith("node")])
+
+
+class TestRunner(Proj):
+    def setUp(self):
+        super().setUp()
+        self.env["LJS_DRY_INSTALL"] = "1"
+        self.write("package.json", '{\n    "name": "x",\n    "scripts": {"dev": "next dev"}\n}\n')
+        self.write("package-lock.json", "{}")
+
+    def test_dry_run_writes_config_and_script(self):
+        rc, out, err = self.ljs("setup", "testrunner", "vitest")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("would run: npm install -D vitest @vitest/coverage-v8", out)
+        with open(os.path.join(self.repo, "vitest.config.mts")) as fh:
+            self.assertIn('environment: "node"', fh.read())
+        with open(os.path.join(self.repo, "package.json")) as fh:
+            raw = fh.read()
+        self.assertEqual(json.loads(raw)["scripts"]["test"], "vitest run")
+        self.assertIn('\n    "name"', raw)
+
+    def test_install_arg_passthrough(self):
+        rc, out, _ = self.ljs("setup", "testrunner", "vitest", "--install-arg=--legacy-peer-deps")
+        self.assertIn("vitest @vitest/coverage-v8 --legacy-peer-deps", out)
+
+    def test_jsdom_env_and_pm(self):
+        os.remove(os.path.join(self.repo, "package-lock.json"))
+        self.write("pnpm-lock.yaml", "")
+        rc, out, _ = self.ljs("setup", "testrunner", "vitest", "--env", "jsdom")
+        self.assertIn("would run: pnpm add -D vitest @vitest/coverage-v8 jsdom", out)
+        with open(os.path.join(self.repo, "vitest.config.mts")) as fh:
+            self.assertIn("jsdom", fh.read())
+
+    def test_keeps_existing_config_script_and_deps(self):
+        self.write("package.json", json.dumps({"scripts": {"test": "jest"},
+                                               "devDependencies": {"vitest": "3", "@vitest/coverage-v8": "3"}}))
+        self.write("vitest.config.ts", "export default {}\n")
+        rc, out, _ = self.ljs("setup", "testrunner", "vitest")
+        self.assertNotIn("would run", out)
+        self.assertIn("vitest.config.ts exists", out)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "vitest.config.mts")))
+        with open(os.path.join(self.repo, "package.json")) as fh:
+            self.assertEqual(json.load(fh)["scripts"]["test"], "jest")
+
+    def test_force_overwrites_config(self):
+        self.write("vitest.config.mts", "old\n")
+        self.ljs("setup", "testrunner", "vitest", "--force")
+        with open(os.path.join(self.repo, "vitest.config.mts")) as fh:
+            self.assertIn("defineConfig", fh.read())
+
+    def test_install_failure_is_an_error(self):
+        env = dict(self.env)
+        del env["LJS_DRY_INSTALL"]
+        self.env = dict(env, PATH=os.path.join(self.d, "nobin"))
+        rc, _, err = self.ljs("setup", "testrunner", "vitest")
+        self.assertNotEqual(rc, 0)
+
+    def test_needs_package_json(self):
+        os.remove(os.path.join(self.repo, "package.json"))
+        rc, _, err = self.ljs("setup", "testrunner", "vitest")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("package.json", err)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,65 @@
+{
+  "ladder": {
+    "version": 1,
+    "packs": [
+      "go"
+    ],
+    "checks": [
+      "pin"
+    ],
+    "protected_paths": [
+      "**/.env",
+      "**/*.pem",
+      "internal/store/**"
+    ],
+    "layers": {
+      "S1": {
+        "run": [
+          "go build ./..."
+        ]
+      },
+      "S2": {
+        "run": [
+          "go vet ./..."
+        ]
+      },
+      "S3": {
+        "run": [
+          "make lint"
+        ],
+        "mode": "no-new-findings",
+        "parser": "lines"
+      },
+      "B1": {
+        "run": [
+          "go test -race -count=1 -coverprofile=$LJS_TMP/cover.out ./... && go tool cover -func=$LJS_TMP/cover.out"
+        ],
+        "coverage": {
+          "parser": "go-cover",
+          "bar": 0
+        }
+      },
+      "A2": {
+        "run": [
+          "govulncheck -format json ./..."
+        ],
+        "mode": "no-new-findings",
+        "parser": "govulncheck"
+      }
+    },
+    "default_verify": [
+      "S1",
+      "S2",
+      "S3",
+      "B1",
+      "A2"
+    ]
+  },
+  "sources": {
+    "S1": "pack go",
+    "S2": "pack go",
+    "S3": "repo (make lint)",
+    "B1": "pack go",
+    "A2": "pack go"
+  }
+}

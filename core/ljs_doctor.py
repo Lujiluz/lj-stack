@@ -3,10 +3,12 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 
 import ljs
 import ljs_models
+import ljs_setup
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -59,6 +61,7 @@ def checks(root):
             add("baseline", WARN, "missing: run `ljs baseline` before the first loop")
         elif needs:
             add("baseline", OK, base)
+        node_checks(root, lad, add)
         prot = lad.get("protected_paths") or []
         if prot:
             add("guard", *guard_probe(root, prot))
@@ -92,6 +95,34 @@ def checks(root):
     except ljs_models.ModelsError as e:
         add("models", FAIL, str(e))
     return out
+
+
+def dirty_paths(root):
+    """Paths with uncommitted changes (tracked or untracked), relative to root; empty outside git."""
+    got = set()
+    for args in (["diff", "--name-only", "--relative", "HEAD"], ["ls-files", "--others", "--exclude-standard"]):
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+        if r.returncode == 0:
+            got.update(r.stdout.split("\n"))
+    return sorted(x for x in got if x)
+
+
+def node_checks(root, lad, add):
+    """Warnings for JS/TS repos and for gate files changed but not yet committed."""
+    node = ljs_setup.detect_node(root)
+    if node:
+        for w in node.get("warnings", []):
+            add("node", WARN, w)
+        if not node["deps_installed"]:
+            add("node deps", WARN, "node_modules/.bin missing: install dependencies before running the ladder")
+        tool = node["exec"].split()[0]
+        if not shutil.which(tool):
+            add("node pm", WARN, f"{tool} not on PATH")
+    gates = ljs.pack_list(lad, "gate_files")
+    if gates:
+        dirty = [x for x in dirty_paths(root) if ljs.matches_any(x, gates)]
+        if dirty:
+            add("gate files", WARN, "uncommitted changes, commit them before `ljs start`: " + ", ".join(dirty[:5]))
 
 
 def guard_probe(root, protected):

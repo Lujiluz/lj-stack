@@ -4,9 +4,12 @@ The ljs-setup skill drives the conversation; everything that can be computed liv
 so it is testable. `apply` is idempotent: an existing ladder wins, proposals only fill gaps.
 """
 import copy
+import glob
 import json
 import os
 import re
+import shutil
+import subprocess
 import time
 
 import ljs
@@ -17,8 +20,20 @@ RULE_WORDS = re.compile(r"\b(must|never|always|do not|don't|should not|only|avoi
 CHECKBOX = re.compile(r"^\[[ xX]\]\s*")
 HEADING = re.compile(r"^#{1,6}\s+(.*)$")
 BULLET = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(.*\S)\s*$")
-CONVENTION_SOURCES = ("CLAUDE.md", "AGENTS.md")
+CONVENTION_SOURCES = ("CLAUDE.md", "AGENTS.md", ".github/copilot-instructions.md", ".cursorrules")
+PROSE_WORDS = re.compile(r"\b(prefer|avoid|don't|do not|never|always|must)\b", re.I)
+SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z`])")
+MAX_SENTENCE = 200
 MAX_ITEMS = 40
+LOCKFILES = {"package-lock.json": "npm", "pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun",
+             "bun.lockb": "bun"}
+PM_TABLE = {
+    "npm": {"exec": "npx --no --", "run": "npm run -s", "sep": "--", "install": "npm install -D"},
+    "pnpm": {"exec": "pnpm exec", "run": "pnpm -s run", "sep": "", "install": "pnpm add -D"},
+    "yarn": {"exec": "yarn", "run": "yarn -s run", "sep": "", "install": "yarn add -D"},
+    "bun": {"exec": "bunx --no-install", "run": "bun run --silent", "sep": "", "install": "bun add -d"},
+}
+PLACEHOLDER = re.compile(r"\{(?:exec|run)\}")
 
 
 def read_json(path):
@@ -38,8 +53,137 @@ def pack_defs():
     return out
 
 
+def package_json(root):
+    try:
+        return read_json(os.path.join(root, "package.json"))
+    except (OSError, ValueError):
+        return None
+
+
+def package_deps(root):
+    """Dependency names of the root package.json (dependencies and devDependencies)."""
+    pkg = package_json(root) or {}
+    return set(pkg.get("dependencies") or {}) | set(pkg.get("devDependencies") or {})
+
+
+def any_file(root, names):
+    return next((n for n in names if glob.glob(os.path.join(root, n))), None)
+
+
+def pack_matches(root, p, deps):
+    """A pack matches on a marker file or detect_deps, and every detect_all entry holds."""
+    hit = bool(any_file(root, p.get("detect", [])))
+    hit = hit or any(d in deps for d in p.get("detect_deps", []))
+    for req in p.get("detect_all", []):
+        if not (any_file(root, req.get("file", [])) or any(d in deps for d in req.get("dep", []))):
+            return False
+    return hit
+
+
 def detect_packs(root):
-    return [n for n, p in pack_defs().items() if any(os.path.exists(os.path.join(root, m)) for m in p.get("detect", []))]
+    deps = package_deps(root)
+    return [n for n, p in pack_defs().items() if pack_matches(root, p, deps)]
+
+
+def expand_packs(names, defs):
+    """Children first, then the packs they extend; deduped, cycle-safe. Returns (packs, added)."""
+    names = list(dict.fromkeys(names))
+    extended = {x for n in names for x in defs.get(n, {}).get("extends", [])}
+    out = []
+
+    def visit(n, seen):
+        if n in out or n in seen:
+            return
+        out.append(n)
+        for parent in defs.get(n, {}).get("extends", []):
+            visit(parent, seen | {n})
+
+    for n in names:
+        if n not in extended:
+            visit(n, set())
+    for n in names:
+        visit(n, set())
+    return out, [n for n in out if n not in names]
+
+
+def version_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3])
+
+
+def detect_node(root):
+    """Node facts for placeholders and conditions; None when the repo has no package.json."""
+    pkg = package_json(root)
+    if pkg is None:
+        return None
+    deps = package_deps(root)
+    warns = []
+    found = sorted({pm for lf, pm in LOCKFILES.items() if os.path.exists(os.path.join(root, lf))})
+    field = str(pkg.get("packageManager") or "").split("@")[0]
+    if len(found) == 1:
+        pm = found[0]
+    elif len(found) > 1 and field in found:
+        pm = field
+    elif len(found) > 1:
+        pm = "npm"
+        warns.append(f"several lockfiles ({', '.join(found)}) and no packageManager field: assuming npm")
+    else:
+        pm = field if field in PM_TABLE else "npm"
+    tbl = dict(PM_TABLE[pm])
+    if pm == "yarn" and (os.path.exists(os.path.join(root, ".yarnrc.yml"))
+                         or version_tuple(str(pkg.get("packageManager") or "").partition("@")[2])[:1] >= (2,)):
+        tbl["run"] = "yarn run"
+    nv, src = None, None
+    try:
+        nv, src = read_json(os.path.join(root, "node_modules", "next", "package.json")).get("version"), "installed"
+    except (OSError, ValueError):
+        rng = (pkg.get("dependencies") or {}).get("next") or (pkg.get("devDependencies") or {}).get("next")
+        if rng:
+            nv, src = ".".join(str(x) for x in version_tuple(rng)) or None, "range"
+    eslint = any_file(root, ["eslint.config.*", ".eslintrc*"]) or ("package.json" if pkg.get("eslintConfig") else None)
+    runner = next((r for r in ("vitest", "jest") if r in deps or any_file(root, [f"{r}.config.*"])), None)
+    node = {"pm": pm, "exec": tbl["exec"], "run": tbl["run"], "run_args_sep": tbl["sep"],
+            "install": tbl["install"], "next_version": nv, "next_version_source": src,
+            "typescript": os.path.exists(os.path.join(root, "tsconfig.json")), "eslint": eslint,
+            "test_runner": runner,
+            "e2e": "playwright" if "@playwright/test" in deps or any_file(root, ["playwright.config.*"]) else None,
+            "prettier": "prettier" in deps or bool(any_file(root, [".prettierrc*", "prettier.config.*"])),
+            "deps_installed": os.path.isdir(os.path.join(root, "node_modules", ".bin"))}
+    if warns:
+        node["warnings"] = warns
+    return node
+
+
+def cond_ok(cond, root, deps, node):
+    """Layer/recommend `if`: any of dep, file, detect holds; `min` (e.g. next_version) must also hold."""
+    checks = []
+    if "dep" in cond:
+        checks.append(any(d in deps for d in cond["dep"]))
+    if "file" in cond:
+        checks.append(bool(any_file(root, cond["file"])))
+    if "detect" in cond:
+        checks.append(any((node or {}).get(k) for k in cond["detect"]))
+    ok = any(checks) if checks else True
+    for k, v in (cond.get("min") or {}).items():
+        have = (node or {}).get(k)
+        ok = ok and bool(have) and version_tuple(have) >= version_tuple(v)
+    return ok
+
+
+def why_not(cond):
+    parts = [f"dep {'/'.join(cond['dep'])}"] if "dep" in cond else []
+    parts += [f"file {'/'.join(cond['file'])}"] if "file" in cond else []
+    parts += [f"detect {'/'.join(cond['detect'])}"] if "detect" in cond else []
+    parts += [f"{k} >= {v}" for k, v in (cond.get("min") or {}).items()]
+    return "needs " + " or ".join(parts[:3]) + "".join(f" and {x}" for x in parts[3:])
+
+
+def resolve_run(cmd, node):
+    """Fill {exec}/{run}; a placeholder with no node facts is an error."""
+    if not PLACEHOLDER.search(cmd):
+        return cmd
+    if not node:
+        raise ljs.LjsError(f"command {cmd!r} needs a package manager but this repo has no package.json")
+    return cmd.replace("{exec}", node["exec"]).replace("{run}", node["run"])
 
 
 def repo_commands(root):
@@ -68,35 +212,78 @@ def detect(root):
                 found = detect_packs(full)
                 if found:
                     subs.append({"path": d, "packs": found})
-    return {"root": root, "packs": detect_packs(root), "subprojects": subs,
-            "repo_commands": repo_commands(root),
-            "convention_sources": [f for f in CONVENTION_SOURCES if os.path.isfile(os.path.join(root, f))],
-            "has_ladder": os.path.isfile(os.path.join(root, ljs.STATE_DIR, "ladder.json"))}
+    out = {"root": root, "packs": detect_packs(root), "subprojects": subs,
+           "repo_commands": repo_commands(root),
+           "convention_sources": [f for f in CONVENTION_SOURCES if os.path.isfile(os.path.join(root, f))],
+           "has_ladder": os.path.isfile(os.path.join(root, ljs.STATE_DIR, "ladder.json"))}
+    node = detect_node(root)
+    if node:
+        out["node"] = node
+    return out
+
+
+def pick_layer(spec, root, deps, node):
+    """One layer's spec: a dict or the first passing candidate. Returns (spec, why_skipped)."""
+    cands = spec if isinstance(spec, list) else [spec]
+    why = None
+    for c in cands:
+        cond = c.get("if")
+        if cond is None or cond_ok(cond, root, deps, node):
+            return {k: v for k, v in copy.deepcopy(c).items() if k != "if"}, None
+        why = why or why_not(cond)
+    return None, why
+
+
+def prefer_script(spec, pref, cmds, root, node):
+    """Swap in a repo script (prefer.script entries) when its body matches; returns the source text."""
+    scripts = (package_json(root) or {}).get("scripts") or {}
+    for ent in pref.get("script", []):
+        body = scripts.get(ent["name"])
+        if body is None or not re.match(ent.get("match", ""), body) or not node:
+            continue
+        run = f"{node['run']} {ent['name']}"
+        if ent.get("append"):
+            run += (f" {node['run_args_sep']}" if node["run_args_sep"] else "") + f" {ent['append']}"
+        spec["run"] = [run]
+        return f"repo ({run})"
+    return None
 
 
 def proposal(root, packs):
     """2b: the default ladder for the packs, plus where each layer's command came from."""
     cmds = repo_commands(root)
     defs = pack_defs()
+    packs, added = expand_packs(packs, defs)
+    deps, node = package_deps(root), detect_node(root)
     layers, source, checks, protect = {}, {}, [], list(DEFAULT_PROTECTED)
+    for n in added:
+        source[f"pack:{n}"] = "added: extended by another pack"
     for name in packs:
         p = defs[name]
-        for layer, spec in p.get("layers", {}).items():
+        for layer, raw in p.get("layers", {}).items():
             if layer in layers:
                 continue
-            spec = copy.deepcopy(spec)
+            spec, why = pick_layer(raw, root, deps, node)
+            if spec is None:
+                source.setdefault(layer, f"skipped ({name}: {why})")
+                continue
             pref = spec.pop("prefer", {})
             source[layer] = f"pack {name}"
+            hit = prefer_script(spec, pref, cmds, root, node)
             for tool, targets in pref.items():
-                hit = next((t for t in targets if t in cmds.get(tool, [])), None)
-                if hit:
-                    spec["run"] = [("make " if tool == "make" else "npm run ") + hit]
-                    source[layer] = f"repo ({spec['run'][0]})"
-                    break
+                if hit or tool == "script":
+                    continue
+                t = next((t for t in targets if t in cmds.get(tool, [])), None)
+                if t:
+                    spec["run"] = [("make " if tool == "make" else "npm run ") + t]
+                    hit = f"repo ({spec['run'][0]})"
+            source[layer] = hit or source[layer]
+            spec["run"] = [resolve_run(c, node) for c in spec["run"]]
             layers[layer] = spec
         checks += [c for c in p.get("default_checks", []) if c not in checks]
         for rec in p.get("recommend", []):
-            if os.path.exists(os.path.join(root, rec["when_file"])) and rec["protect"] not in protect:
+            cond = rec.get("if") or {"file": [rec["when_file"]]}
+            if cond_ok(cond, root, deps, node) and rec["protect"] not in protect:
                 protect.append(rec["protect"])
     return {"version": 1, "packs": list(packs), "checks": checks, "protected_paths": protect,
             "layers": layers, "sources": source}
@@ -182,24 +369,59 @@ def extract_conventions(root, sources=None):
              + ". Edit freely: the reviewer checks every item.", ""]
     count = 0
     for src in sources:
-        heading, shown = "", None
+        heading, shown, fence, para = "", None, False, []
+
+        def emit(item):
+            nonlocal shown, count
+            if count >= MAX_ITEMS:
+                return
+            if shown != heading:
+                lines.extend(["", f"## {heading or os.path.basename(src)}", ""])
+                shown = heading
+            lines.append("- [ ] " + CHECKBOX.sub("", item))
+            count += 1
+
+        def flush():
+            text = " ".join(para).strip()
+            para.clear()
+            for sent in SENTENCE.split(text):
+                if len(sent) <= MAX_SENTENCE and PROSE_WORDS.search(sent):
+                    emit(sent.strip())
+
         with open(src, errors="replace") as fh:
             for raw in fh:
+                if raw.lstrip().startswith(("```", "~~~")):
+                    flush()
+                    fence = not fence
+                    continue
+                if fence:
+                    continue
                 h = HEADING.match(raw)
                 if h:
+                    flush()
                     heading = h.group(1).strip()
                     continue
                 b = BULLET.match(raw)
-                if b and RULE_WORDS.search(b.group(1)) and count < MAX_ITEMS:
-                    if shown != heading:
-                        lines += ["", f"## {heading or os.path.basename(src)}", ""]
-                        shown = heading
-                    lines.append("- [ ] " + CHECKBOX.sub("", b.group(1)))
-                    count += 1
+                if b:
+                    flush()
+                    if RULE_WORDS.search(b.group(1)):
+                        emit(b.group(1))
+                elif raw.strip():
+                    para.append(raw.strip())
+                else:
+                    flush()
+        flush()
     return "\n".join(lines).rstrip() + "\n"
 
 
-def write_conventions(root, from_files, force):
+def pack_conventions(root, packs=None):
+    """Convention sentences the matching packs offer, as {pack: [sentence]}."""
+    defs = pack_defs()
+    names, _ = expand_packs(packs or detect_packs(root), defs)
+    return {n: defs[n]["conventions"] for n in names if n in defs and defs[n].get("conventions")}
+
+
+def write_conventions(root, from_files, force, with_packs=False):
     path = os.path.join(root, ljs.STATE_DIR, "conventions.md")
     own = os.path.realpath(path)
     if any(os.path.realpath(f) == own for f in from_files or []):
@@ -209,10 +431,15 @@ def write_conventions(root, from_files, force):
         print(f"✓ {ljs.STATE_DIR}/conventions.md already exists (kept; --force-conventions to regenerate)")
         return
     text = extract_conventions(root, from_files or None)
-    if text is None:
+    offered = pack_conventions(root) if with_packs else {}
+    if text is None and not offered:
         print("⚠ no CLAUDE.md/AGENTS.md: conventions.md not written (the reviewer uses general principles); "
               "pass --conventions-from FILE or write it by hand")
         return
+    if text is None:
+        text = "# Reviewer checklist\n"
+    for name, items in offered.items():
+        text += f"\n## Stack (pack {name})\n\n" + "".join(f"- [ ] {i}\n" for i in items)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
         fh.write(text)
@@ -277,7 +504,7 @@ def cmd_apply(a):
             fh.write(text)
     print(f"✓ {ljs.STATE_DIR}/ladder.json {'unchanged' if same else 'written'} ({', '.join(lad['layers'])})")
     ljs.cmd_init(a)
-    write_conventions(a.root, a.conventions_from, a.force_conventions)
+    write_conventions(a.root, a.conventions_from, a.force_conventions, a.pack_conventions)
     if a.baseline:
         ljs.make_baseline(a.root, ljs.load_ladder(a.root))
     return 0
@@ -301,7 +528,59 @@ def cmd_probe(a):
 
 
 def cmd_conventions(a):
-    write_conventions(a.root, a.source, a.force)
+    write_conventions(a.root, a.source, a.force, a.pack_conventions)
+    return 0
+
+
+TESTRUNNER_PKGS = {"node": ["vitest", "@vitest/coverage-v8"],
+                   "jsdom": ["vitest", "@vitest/coverage-v8", "jsdom", "@testing-library/react", "@vitejs/plugin-react"]}
+
+
+def write_package_scripts(root, name, body):
+    """Add scripts.NAME to package.json unless set; keeps the file's indent. Returns True if written."""
+    path = os.path.join(root, "package.json")
+    with open(path) as fh:
+        raw = fh.read()
+    pkg = json.loads(raw)
+    if name in (pkg.get("scripts") or {}):
+        return False
+    indent = re.search(r'^(\s+)"', raw, re.M)
+    pkg.setdefault("scripts", {})[name] = body
+    with open(path, "w") as fh:
+        fh.write(json.dumps(pkg, indent=indent.group(1) if indent else 2, ensure_ascii=False) + "\n")
+    return True
+
+
+def cmd_testrunner(a):
+    """Opt-in vitest setup: install dev deps, write the config from the pack template, add scripts.test."""
+    node = detect_node(a.root)
+    if not node:
+        raise ljs.LjsError("no package.json here: nothing to add a test runner to")
+    deps = package_deps(a.root)
+    want = [x for x in TESTRUNNER_PKGS[a.env] if x not in deps]
+    if want:
+        cmd = node["install"].split() + want + list(a.install_arg)
+        if os.environ.get("LJS_DRY_INSTALL"):
+            print("would run: " + " ".join(cmd))
+        else:
+            print("running: " + " ".join(cmd))
+            if subprocess.run(cmd, cwd=a.root).returncode != 0:
+                raise ljs.LjsError("install failed (peer-dependency conflict, network, registry); fix it, or pass an extra "
+                                   "flag with --install-arg (e.g. --install-arg=--legacy-peer-deps), then re-run")
+    tpl = os.path.join(ljs.packs_dir(), "node-ts", "templates", "vitest", f"vitest.config.{a.env}.mts")
+    dest = os.path.join(a.root, "vitest.config.mts")
+    found = sorted(glob.glob(os.path.join(a.root, "vitest.config.*")) + glob.glob(os.path.join(a.root, "vite.config.*")))
+    existing = os.path.basename(found[0]) if found else ""
+    if existing and not a.force:
+        print(f"✓ {existing} exists (kept; --force to overwrite vitest.config.mts)")
+    else:
+        shutil.copyfile(tpl, dest)
+        print("✓ wrote vitest.config.mts")
+    if write_package_scripts(a.root, "test", "vitest run"):
+        print('✓ added scripts.test = "vitest run"')
+    else:
+        print("✓ scripts.test already set (kept)")
+    print("next: commit these changes before `ljs start` (vitest.config.* is a gate file), then re-run `ljs setup plan`")
     return 0
 
 
@@ -332,6 +611,7 @@ def add_parser(sub):
     s.add_argument("--reset", action="store_true")
     s.add_argument("--conventions-from", action="append", default=[], metavar="FILE")
     s.add_argument("--force-conventions", action="store_true")
+    s.add_argument("--pack-conventions", action="store_true", help="add the packs' offered conventions (opt-in)")
     s.add_argument("--baseline", action="store_true", help="also run `ljs baseline` (2h)")
     s.set_defaults(fn=cmd_apply)
     s = ss.add_parser("probe")
@@ -341,4 +621,11 @@ def add_parser(sub):
     s = ss.add_parser("conventions")
     s.add_argument("--source", action="append", default=[], metavar="FILE")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--pack-conventions", action="store_true")
     s.set_defaults(fn=cmd_conventions)
+    s = ss.add_parser("testrunner", help="opt-in: install and configure a test runner")
+    s.add_argument("runner", choices=["vitest"])
+    s.add_argument("--env", choices=["node", "jsdom"], default="node")
+    s.add_argument("--install-arg", action="append", default=[], help="extra flag for the install command")
+    s.add_argument("--force", action="store_true")
+    s.set_defaults(fn=cmd_testrunner)

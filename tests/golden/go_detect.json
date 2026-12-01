@@ -1,0 +1,20 @@
+{
+  "root": "@ROOT@",
+  "packs": [
+    "go"
+  ],
+  "subprojects": [],
+  "repo_commands": {
+    "make": [
+      "build",
+      "lint",
+      "test",
+      "vuln"
+    ],
+    "npm": []
+  },
+  "convention_sources": [
+    "CLAUDE.md"
+  ],
+  "has_ladder": false
+}

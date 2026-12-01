@@ -1,0 +1,62 @@
+{
+  "name": "nextjs",
+  "extends": [
+    "node-ts"
+  ],
+  "detect": [
+    "next.config.js",
+    "next.config.mjs",
+    "next.config.ts",
+    "next.config.cjs"
+  ],
+  "detect_deps": [
+    "next"
+  ],
+  "weakening": {
+    "suppress": [
+      {
+        "globs": [
+          "**/next.config.*"
+        ],
+        "pattern": "ignore(?:Build|Dev)Errors\\s*:\\s*true",
+        "what": "build ignores TypeScript errors"
+      }
+    ]
+  },
+  "conventions": [
+    "Keep `'use client'` at the leaves; server components by default.",
+    "No data fetching in client components when a server component or route handler can do it.",
+    "Do not import server-only modules (db, secrets, `server-only`) from client components.",
+    "Use `next/image` and `next/link` instead of raw `<img>`/`<a>` for internal assets and routes."
+  ],
+  "layers": {
+    "S1": {
+      "run": [
+        "{exec} next typegen && {exec} tsc --noEmit"
+      ],
+      "mode": "exit",
+      "if": {
+        "file": [
+          "tsconfig.json"
+        ],
+        "min": {
+          "next_version": "15.5"
+        }
+      }
+    },
+    "A1": {
+      "run": [
+        "{exec} next build"
+      ],
+      "mode": "exit",
+      "prefer": {
+        "script": [
+          {
+            "name": "build",
+            "match": "^next build(\\s[^&|;]*)?$"
+          }
+        ]
+      }
+    }
+  }
+}
