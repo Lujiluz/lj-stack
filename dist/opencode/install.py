@@ -14,7 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PARTS = ("agents", "commands", "skills", "plugins")
 RUNTIME_PARTS = ("bin", "core", "packs")
 LINKS = ("ljs", "ljs-guard")
-EXCLUDE_LINE = "/.opencode/"
+EXCLUDE_LEGACY = "/.opencode/"
+EXCLUDE_BEGIN = "# lj-stack begin (managed by install.py)"
+EXCLUDE_END = "# lj-stack end"
 
 
 def xdg(var, fallback):
@@ -220,34 +222,67 @@ def uninstall(manifest_path, stops, dry):
     return removed, left
 
 
-def add_exclude(repo, dry):
-    """Add /.opencode/ to the repo's info/exclude; returns True when the line was added."""
+def exclude_path(repo):
     r = subprocess.run(["git", "-C", repo, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True)
     if r.returncode != 0:
-        print("warning: not a git repo, .opencode/ not excluded", file=sys.stderr)
+        return None
+    out = r.stdout.strip()
+    return out if os.path.isabs(out) else os.path.join(repo, out)
+
+
+def exclude_entries(repo, cfg_paths):
+    """Exclude lines for what lj-stack installs: files, and whole dirs under skills/. User files stay tracked."""
+    base = os.path.join(repo, ".opencode")
+    out = set()
+    for p in cfg_paths:
+        parts = os.path.relpath(p, base).replace(os.sep, "/").split("/")
+        if parts[0] == "skills" and len(parts) > 2:
+            out.add("/.opencode/skills/" + parts[1] + "/")
+        else:
+            out.add("/.opencode/" + "/".join(parts))
+    return sorted(out)
+
+
+def strip_block(lines, legacy):
+    """Lines without the managed block (and without the old whole-dir line when `legacy`)."""
+    out, skip = [], False
+    for ln in lines:
+        if ln == EXCLUDE_BEGIN:
+            skip = True
+        elif ln == EXCLUDE_END:
+            skip = False
+        elif not skip and not (legacy and ln == EXCLUDE_LEGACY):
+            out.append(ln)
+    return out
+
+
+def write_lines(path, lines):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("".join(ln + "\n" for ln in lines))
+
+
+def add_exclude(repo, entries, legacy, dry):
+    """Keep one managed block of `entries` in info/exclude; drops the old `/.opencode/` line when `legacy`."""
+    path = exclude_path(repo)
+    if path is None:
+        print("warning: not a git repo, installed files not excluded", file=sys.stderr)
         return False
-    path = os.path.join(repo, r.stdout.strip()) if not os.path.isabs(r.stdout.strip()) else r.stdout.strip()
-    text = open(path, encoding="utf-8").read() if os.path.isfile(path) else ""
-    if EXCLUDE_LINE in text.splitlines():
-        return False
-    if not dry:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(("\n" if text and not text.endswith("\n") else "") + EXCLUDE_LINE + "\n")
-    print(f"{'would add' if dry else 'added'} {EXCLUDE_LINE} to {path}")
+    have = open(path, encoding="utf-8").read().splitlines() if os.path.isfile(path) else []
+    want = strip_block(have, legacy) + [EXCLUDE_BEGIN] + entries + [EXCLUDE_END]
+    if want != have and not dry:
+        write_lines(path, want)
+    if want != have:
+        print(f"{'would update' if dry else 'updated'} {path} ({len(entries)} lj-stack entries)")
     return True
 
 
 def drop_exclude(repo):
-    r = subprocess.run(["git", "-C", repo, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True)
-    if r.returncode != 0:
-        return
-    path = os.path.join(repo, r.stdout.strip()) if not os.path.isabs(r.stdout.strip()) else r.stdout.strip()
-    if not os.path.isfile(path):
-        return
-    keep = [ln for ln in open(path, encoding="utf-8").read().splitlines() if ln != EXCLUDE_LINE]
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("".join(ln + "\n" for ln in keep))
+    """Remove the managed block; the old `/.opencode/` line goes too only when no block was ever written."""
+    path = exclude_path(repo)
+    if path and os.path.isfile(path):
+        lines = open(path, encoding="utf-8").read().splitlines()
+        write_lines(path, strip_block(lines, EXCLUDE_BEGIN not in lines))
 
 
 def parse(argv):
@@ -305,7 +340,8 @@ def main(argv):
     rt = desired_runtime(runtime, bin_dir)
     version = open(os.path.join(HERE, "VERSION")).read().strip()
     if repo:
-        added = add_exclude(repo, o["dry"]) or load_manifest(proj_manifest).get("exclude_added", False)
+        prev = load_manifest(proj_manifest).get("exclude_added", False)
+        added = add_exclude(repo, exclude_entries(repo, cfg), prev, o["dry"]) or prev
         c1, r1 = sync(rt, main_manifest, o["force"], o["dry"], {"version": version, "target": "global"}, [runtime])
         extra = {"version": version, "target": repo, "exclude_added": added}
         c2, r2 = sync(cfg, proj_manifest, o["force"], o["dry"], extra, [repo])

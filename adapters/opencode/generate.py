@@ -28,6 +28,7 @@ PLACEHOLDERS = {
     "{{tool:read}}": "the `read` tool",
     "{{tool:codegraph}}": "the codegraph explore tool when available",
     "{{path:skills}}": "skills",
+    "{{path:project_skills}}": ".opencode/skills",
     "{{block:models}}": read(os.path.join(HERE, "snippets", "models.md")).rstrip("\n"),
 }
 DENY = {
@@ -70,8 +71,9 @@ def build(cfg=None):
         meta, body = split_front(read(path))
         front = "---\n" + f"description: {json.dumps(meta['description'], ensure_ascii=False)}" + "\n---\n"
         files["commands/" + name] = (render(front + body), False)
-    for d, sk in common.skill_files():
-        files[f"skills/{d}/SKILL.md"] = (render(read(sk)), False)
+    for rel, src in common.skill_tree():
+        files["skills/" + rel] = (render(read(src)), False)
+    files["NOTICE"] = (common.notice(), False)
     files["plugins/lj-stack-guard.js"] = (read(os.path.join(HERE, "guard-plugin.js")), False)
     files["install.py"] = (read(os.path.join(HERE, "install.py")), True)
     files["VERSION"] = (VERSION + "\n", False)

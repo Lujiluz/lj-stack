@@ -23,6 +23,7 @@
         "status": {"enum": ["not_started", "in_progress", "blocked", "passing", "superseded"]},
         "verification": {"type": "array", "items": {"type": "string", "pattern": "^[SBA][0-9]$"}},
         "started_at": {"type": "string", "format": "date"},
+        "started_ts": {"type": "string", "description": "UTC timestamp of the first ljs start; compared with a layer's `since`"},
         "base_sha": {"type": "string"},
         "passed_at": {"type": "string", "format": "date"},
         "superseded_by": {"type": "string"},

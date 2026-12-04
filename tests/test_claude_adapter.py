@@ -52,6 +52,23 @@ class GenerateTest(unittest.TestCase):
         self.assertIn("Edit", files["agents/ljs-code.md"][0].split("tools: ")[1].split("\n")[0])
         self.assertIn("model: opus", files["agents/ljs-reviewer.md"][0])
 
+    def test_verify_skills_and_notice(self):
+        files = generate.build()
+        for rel in ("skills/init-verification-ladder/SKILL.md", "skills/maintain-verification-ladder/SKILL.md",
+                    "skills/init-verification-ladder/references/feature-map-example/README.md", "NOTICE"):
+            self.assertIn(rel, files)
+        init = files["skills/init-verification-ladder/SKILL.md"][0]
+        self.assertIn(".claude/skills", init)
+        self.assertNotIn(".opencode/skills", init)
+        self.assertIn("pstack", init)
+        self.assertIn("Lauren Tan", files["NOTICE"][0])
+        for rel, (content, _) in files.items():
+            if rel.startswith("skills/"):
+                self.assertNotIn("/statechart", content, rel)
+                self.assertNotIn("Cursor", content, rel)
+                self.assertNotIn(".cursor/", content, rel)
+        self.assertIn('"0.7.0"', files[".claude-plugin/plugin.json"][0])
+
     def test_self_contained(self):
         files = generate.build()
         for rel in ("core/ljs.py", "core/guard.py", "packs/go/pack.json", "bin/ljs", "bin/ljs-guard",

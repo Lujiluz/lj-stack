@@ -15,7 +15,7 @@ import time
 import ljs
 
 DEFAULT_PROTECTED = ["**/.env", "**/*.pem"]
-KEY_ORDER = ("version", "packs", "checks", "protected_paths", "layers", "default_verify", "lint_rules", "policy")
+KEY_ORDER = ("version", "packs", "checks", "protected_paths", "layers", "default_verify", "lint_rules", "policy", "setup")
 RULE_WORDS = re.compile(r"\b(must|never|always|do not|don't|should not|only|avoid|no\b|prefer|required)", re.I)
 CHECKBOX = re.compile(r"^\[[ xX]\]\s*")
 HEADING = re.compile(r"^#{1,6}\s+(.*)$")
@@ -317,7 +317,8 @@ def dump(lad):
     return "{\n" + ",\n".join(rows) + "\n}\n"
 
 
-def build_ladder(root, packs, sets=(), skips=(), checks=None, protect=(), bars=(), reset=False):
+def build_ladder(root, packs, sets=(), skips=(), checks=None, protect=(), bars=(), reset=False,
+                 skills=(), whens=(), requires=(), declined=()):
     """Merge existing ladder > proposal, then apply explicit choices. Returns (ladder, sources)."""
     prop = proposal(root, packs)
     sources = prop.pop("sources")
@@ -334,9 +335,12 @@ def build_ladder(root, packs, sets=(), skips=(), checks=None, protect=(), bars=(
         layer, sep, cmd = item.partition("=")
         if not (sep and ljs.LAYER_RE.match(layer) and cmd):
             raise ljs.LjsError(f"--set {item!r}: expected LAYER=command")
-        if layer not in lad["layers"] and "default_verify" in lad:
+        new = layer not in lad["layers"]
+        if new and "default_verify" in lad:
             lad["default_verify"].append(layer)
         lad["layers"][layer] = {**lad["layers"].get(layer, {}), "run": [cmd]}
+        if new and cur:
+            lad["layers"][layer]["since"] = ljs.utc_stamp()
         sources[layer] = "user"
     for item in bars:
         layer, sep, bar = item.partition("=")
@@ -346,6 +350,26 @@ def build_ladder(root, packs, sets=(), skips=(), checks=None, protect=(), bars=(
         if not cov:
             raise ljs.LjsError(f"--bar {item!r}: layer {layer} has no coverage config")
         cov["bar"] = float(bar) if "." in bar else int(bar)
+    for flag, items, key in (("--skill", skills, "skill"), ("--when", whens, "when"),
+                             ("--requires", requires, "requires")):
+        for item in items:
+            layer, sep, val = item.partition("=")
+            if layer not in lad["layers"] or not (sep and val):
+                raise ljs.LjsError(f"{flag} {item!r}: expected LAYER=value for an existing layer (use --set first)")
+            parts = [x for x in val.split(",") if x]
+            if key == "skill":
+                if not ljs.valid_skill_path(val):
+                    raise ljs.LjsError(f"{flag} {item!r}: relative path without '..'")
+                lad["layers"][layer]["skill"] = val
+            elif key == "when":
+                lad["layers"][layer]["when"] = {"paths": parts}
+            else:
+                lad["layers"][layer]["requires"] = parts
+    if declined:
+        cur_d = lad.setdefault("setup", {}).setdefault("declined", [])
+        for x in declined:
+            if x not in cur_d:
+                cur_d.append(x)
     if checks is not None:
         lad["checks"] = checks
     for g in protect:
@@ -492,7 +516,7 @@ def parse_checks(v):
 
 def cmd_apply(a):
     lad, _ = build_ladder(a.root, chosen_packs(a), a.set, a.skip, parse_checks(a.checks), a.protect,
-                          a.bar, a.reset)
+                          a.bar, a.reset, a.skill, a.when, a.requires, a.decline)
     errs = ljs.validate_ladder(lad, ljs.load_packs(lad.get("packs", []))["finding_parsers"],
                                ljs.load_packs(lad.get("packs", []))["coverage_re"])
     if errs:
@@ -616,6 +640,11 @@ def add_parser(sub):
     s.add_argument("--force-conventions", action="store_true")
     s.add_argument("--pack-conventions", action="store_true", help="add the packs' offered conventions (opt-in)")
     s.add_argument("--baseline", action="store_true", help="also run `ljs baseline` (2h)")
+    s.add_argument("--skill", action="append", default=[], help="LAYER=path of the verify skill dir")
+    s.add_argument("--when", action="append", default=[], help="LAYER=glob,glob (run only when these paths changed)")
+    s.add_argument("--requires", action="append", default=[], help="LAYER=item,item (commands or $ENV files)")
+    s.add_argument("--decline", action="append", default=[], choices=["verify", "formal"],
+                   help="record that the user declined this wizard step")
     s.set_defaults(fn=cmd_apply)
     s = ss.add_parser("probe")
     add_common(s)

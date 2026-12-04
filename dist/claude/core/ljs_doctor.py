@@ -1,10 +1,12 @@
 """`ljs doctor`: read-only health check of a project's lj-stack setup (D-36)."""
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import ljs
 import ljs_lint
@@ -62,6 +64,7 @@ def checks(root):
             add("baseline", WARN, "missing: run `ljs baseline` before the first loop")
         elif needs:
             add("baseline", OK, base)
+        skill_checks(root, lad, add)
         node_checks(root, lad, add)
         lint_checks(root, lad, add)
         prot = lad.get("protected_paths") or []
@@ -80,10 +83,6 @@ def checks(root):
         conv = os.path.join(root, ljs.STATE_DIR, "conventions.md")
         add("conventions", OK if os.path.isfile(conv) else WARN,
             "present" if os.path.isfile(conv) else "missing: the reviewer falls back to general principles")
-    skills = os.path.join(root, ".claude", "skills")
-    if os.path.isdir(skills):
-        names = sorted(d for d in os.listdir(skills) if os.path.isfile(os.path.join(skills, d, "SKILL.md")))
-        add("layer skills", OK, ", ".join(names) or "none")
     try:
         cfg = ljs_models.load_config()
         if cfg is None:
@@ -97,6 +96,105 @@ def checks(root):
     except ljs_models.ModelsError as e:
         add("models", FAIL, str(e))
     return out
+
+
+def skill_name(path):
+    """`name:` from the SKILL.md frontmatter, or None."""
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        return None
+    m = re.match(r"---\s*\n(.*?)\n---", text, re.S)
+    if not m:
+        return None
+    n = re.search(r"^name:\s*[\"']?([^\"'\n]+?)[\"']?\s*$", m.group(1), re.M)
+    return n.group(1) if n else None
+
+
+def requires_missing(root, items):
+    """Items of a layer's `requires` that are not satisfied: command not on PATH, $ENV unset or not a file."""
+    miss = []
+    for it in items:
+        if it.startswith("$"):
+            v = os.environ.get(it[1:], "")
+            if not (v and os.path.isfile(v)):
+                miss.append(it)
+        elif not shutil.which(it):
+            miss.append(it)
+    return miss
+
+
+def skill_checks(root, lad, add):
+    """Per layer with `skill`: SKILL.md + name, entry script, requires, and the skill's own doctor.sh."""
+    dv = lad.get("default_verify")
+    for layer, spec in sorted(lad["layers"].items()):
+        sk = spec.get("skill")
+        if not sk:
+            continue
+        label = f"skill {layer}"
+        d = os.path.join(root, sk)
+        md = os.path.join(d, "SKILL.md")
+        if not os.path.isfile(md):
+            add(label, FAIL, f"{sk}/SKILL.md missing: run the skill that creates it, or drop `skill` from {layer}")
+            continue
+        nm, base = skill_name(md), os.path.basename(os.path.normpath(sk))
+        if nm != base:
+            add(label, FAIL, f"SKILL.md name {nm!r} must equal the dir name {base!r}")
+            continue
+        entry = first_word(spec["run"][0])
+        full = os.path.normpath(os.path.join(root, entry))
+        inside = full.startswith(os.path.normpath(d) + os.sep)
+        if not (inside and os.path.isfile(full) and os.access(full, os.X_OK)):
+            add(label, FAIL, f"first run command {entry!r} must be an executable script inside {sk}/")
+            continue
+        add(label, OK, f"{sk} ({nm})")
+        uncommitted_skill(root, layer, sk, add)
+        miss = requires_missing(root, spec.get("requires") or [])
+        if miss:
+            add(f"requires {layer}", FAIL if (dv is None or layer in dv) else WARN,
+                "missing: " + ", ".join(miss))
+        elif spec.get("requires"):
+            add(f"requires {layer}", OK, ", ".join(spec["requires"]))
+        doc = os.path.join(d, "scripts", "doctor.sh")
+        if os.path.isfile(doc):
+            ok, msg = run_skill_doctor(root, doc)
+            add(f"verify doctor {layer}", OK if ok else WARN, msg if ok else f"verify doctor: {msg}")
+
+
+def uncommitted_skill(root, layer, sk, add):
+    """Warn when files under a layer's skill dir are untracked or changed since HEAD."""
+    if subprocess.run(["git", "-C", root, "rev-parse", "--git-dir"], capture_output=True).returncode != 0:
+        return
+    prefix = os.path.normpath(sk) + "/"
+    dirty = [x for x in dirty_paths(root) if x.startswith(prefix)]
+    if dirty:
+        add(f"skill commit {layer}", WARN,
+            f"{len(dirty)} uncommitted file(s) under {sk} (e.g. {dirty[0]}): commit the skill dir and "
+            "the ladder change before `ljs start`, else `ljs check` cannot see edits to it and `when` fires on every run")
+    else:
+        add(f"skill commit {layer}", OK, f"{sk} is committed")
+
+
+def run_skill_doctor(root, script):
+    """Run a skill's doctor.sh once (60s): returns (ok, last output line); the tree must not change."""
+    fp = ljs.fingerprint(root)
+    tmp = tempfile.mkdtemp(prefix="ljs-doctor-")
+    try:
+        r = subprocess.run(["bash", script], cwd=root, capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "LJS_TMP": tmp})
+        out = (r.stdout + r.stderr).strip().splitlines()
+        last = out[-1] if out else f"exit {r.returncode}"
+        if r.returncode != 0:
+            return False, last
+    except subprocess.TimeoutExpired:
+        return False, "timed out after 60s"
+    except OSError as e:
+        return False, str(e)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if ljs.fingerprint(root) != fp:
+        return False, "doctor.sh changed the tree (it must be read-only)"
+    return True, last
 
 
 def lint_checks(root, lad, add):

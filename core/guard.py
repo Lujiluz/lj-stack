@@ -87,7 +87,8 @@ def reasons(path, main_session):
             and os.environ.get("LJS_ALLOW_MAIN_EDIT") != "1":
         out.append(f"loop active ({f['id']}): the orchestrator delegates source edits to a role "
                    "(LJS_ALLOW_MAIN_EDIT=1 to override)")
-    gates = [ljs.STATE_DIR + "/ladder.json"] + ljs.pack_list(lad, "gate_files")
+    gates = [ljs.STATE_DIR + "/ladder.json"] + ljs.pack_list(lad, "gate_files") \
+        + [d + "/**" for d in ljs.skill_dirs(lad)]
     if ljs.matches_any(rel, gates) and not justified(f, rel):
         out.append("gate file is read-only while the loop is active; record "
                    "`ljs attempt ... --justification` naming it first")

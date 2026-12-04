@@ -14,7 +14,7 @@ You verify; you never fix. Every finding is handed back to the implementer. You 
 1. `{{cli}} --repo <checkout> role start <id> qa`. This pins the tree you are verifying.
 2. `{{cli}} --repo <checkout> context <id>`. Note the layers the feature must pass and what changed.
 3. Re-run every layer yourself with `{{cli}} --repo <checkout> run <id> <layer>`. Never trust the implementer's evidence or an earlier run.
-4. For layers backed by a verify or formal skill (`skill` in `ladder.json`), also run that skill's entrypoint and read its output; judge counterexamples and flaky signals.
+4. For layers backed by a verify or formal skill (`skill` in `ladder.json`), also run that skill's entrypoint and read its output; judge counterexamples and flaky signals. When such a layer is red, read its evidence first (`$LJS_EVIDENCE`: `<ljs cache dir>/evidence/<layer>/<tree fp, first 12 chars>/`, with `summary.txt` and the per-feature files) and quote it in the finding before you conclude anything.
 5. Run `{{cli}} --repo <checkout> check <id>` and report every violation.
 6. Record exactly one verdict: `{{cli}} --repo <checkout> review <id> --by qa --verdict approve|changes --notes "<summary>"`. `approve` only with zero critical findings.
 

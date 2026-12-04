@@ -7,7 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "core"))
 import ljs_models  # noqa: E402
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 SRC = os.path.join(ROOT, "src")
 LINK_WRAPPER = '#!/bin/sh\nexec python3 "$(dirname "$(readlink -f "$0")")/../core/{}" "$@"\n'
 WRAPPER = '#!/bin/sh\nexec python3 "$(dirname "$0")/../core/{}" "$@"\n'
@@ -54,6 +54,22 @@ def skill_files():
         sk = os.path.join(SRC, "skills", d, "SKILL.md")
         if os.path.isfile(sk):
             yield d, sk
+
+
+def skill_tree():
+    """Yield (relative path under skills/, source path) for every file of every skill, sorted."""
+    base = os.path.join(SRC, "skills")
+    for d, _ in skill_files():
+        for dp, dns, fns in os.walk(os.path.join(base, d)):
+            dns.sort()
+            for fn in sorted(fns):
+                full = os.path.join(dp, fn)
+                yield os.path.relpath(full, base).replace(os.sep, "/"), full
+
+
+def notice():
+    """Content of the root NOTICE (third-party attribution), shipped in every dist."""
+    return read(os.path.join(ROOT, "NOTICE"))
 
 
 def role_of(meta):

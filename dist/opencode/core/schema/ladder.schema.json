@@ -27,7 +27,12 @@
         "orchestrator_no_edit": {"type": "boolean", "default": true}
       }
     },
-    "checks": {"type": "array", "items": {"enum": ["weakening", "comments", "toplevel", "pin"]}}
+    "checks": {"type": "array", "items": {"enum": ["weakening", "comments", "toplevel", "pin"]}},
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"declined": {"type": "array", "items": {"enum": ["verify", "formal"]}}}
+    }
   },
   "$defs": {
     "layer": {
@@ -49,7 +54,9 @@
         },
         "name": {"type": "string", "minLength": 1, "pattern": "^[^\\n]+$", "description": "Short label shown in output and evidence instead of the raw command"},
         "flaky_retries": {"type": "integer", "minimum": 0, "description": "Re-runs after a failure; default 2 for B layers, 0 otherwise"},
-        "skill": {"type": "string", "description": "Verify or formal skill that owns this layer"},
+        "skill": {"type": "string", "description": "Relative path (no '..') to the verify or formal skill dir that owns this layer; the dir becomes a gate"},
+        "since": {"type": "string", "description": "UTC timestamp written when setup apply added the layer to an existing ladder; features started before it are not required to have this layer's evidence"},
+        "requires": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Command names (on PATH) or $ENV names (pointing at a file) the layer needs; doctor checks them"},
         "when": {
           "oneOf": [
             {"const": "always"},

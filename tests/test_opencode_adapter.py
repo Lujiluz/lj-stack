@@ -31,6 +31,17 @@ class OpencodeGenerate(unittest.TestCase):
             for word in CLAUDEISMS:
                 self.assertNotIn(word, content, f"{rel}: {word}")
 
+    def test_verify_skills_and_notice(self):
+        files = oc.build()
+        for rel in ("skills/init-verification-ladder/SKILL.md", "skills/maintain-verification-ladder/SKILL.md",
+                    "skills/init-verification-ladder/references/feature-map-example/search.md", "NOTICE"):
+            self.assertIn(rel, files)
+        init = files["skills/init-verification-ladder/SKILL.md"][0]
+        self.assertIn(".opencode/skills", init)
+        self.assertNotIn(".claude/skills", init)
+        self.assertIn("Lauren Tan", files["NOTICE"][0])
+        self.assertEqual(files["VERSION"][0].strip(), "0.7.0")
+
     def test_agent_frontmatter(self):
         files = oc.build()
         agents = [k for k in files if k.startswith("agents/")]

@@ -34,6 +34,7 @@ PLACEHOLDERS = {
     "{{tool:read}}": "the Read tool",
     "{{tool:codegraph}}": "`codegraph_explore` when available",
     "{{path:skills}}": "skills",
+    "{{path:project_skills}}": ".claude/skills",
     "{{block:models}}": read(os.path.join(SNIPPETS, "models.md")).rstrip("\n"),
 }
 HOOKS = {"hooks": {"PreToolUse": [{
@@ -79,8 +80,9 @@ def build(cfg=None):
         meta, body = split_front(read(path))
         front = "---\n" + "\n".join(f"{k}: {v}" for k, v in meta.items() if k != "name") + "\n---\n"
         files["commands/" + name] = (render(front + body), False)
-    for d, sk in common.skill_files():
-        files[f"skills/{d}/SKILL.md"] = (render(read(sk)), False)
+    for rel, src in common.skill_tree():
+        files["skills/" + rel] = (render(read(src)), False)
+    files["NOTICE"] = (common.notice(), False)
     files["hooks/hooks.json"] = (json.dumps(HOOKS, indent=2) + "\n", False)
     files.update(common.runtime_files())
     return files

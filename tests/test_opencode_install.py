@@ -39,7 +39,9 @@ class Install(unittest.TestCase):
         e = Env(self)
         r = e.run()
         self.assertEqual(r.returncode, 0, r.stderr)
-        for p in ("agents/ljs-code.md", "commands", "skills/ljs-loop/SKILL.md", "plugins/lj-stack-guard.js"):
+        for p in ("agents/ljs-code.md", "commands", "skills/ljs-loop/SKILL.md", "plugins/lj-stack-guard.js",
+                  "skills/init-verification-ladder/references/feature-map-example/create-note.md",
+                  "skills/maintain-verification-ladder/SKILL.md"):
             self.assertTrue(os.path.exists(os.path.join(e.oc, p)), p)
         for p in ("core/ljs.py", "core/guard.py", "packs", "VERSION", "install-manifest.json"):
             self.assertTrue(os.path.exists(os.path.join(e.runtime, p)), p)
@@ -130,14 +132,60 @@ class Install(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(repo, ".opencode", "agents", "ljs-code.md")))
         self.assertFalse(os.path.exists(e.oc))
         with open(os.path.join(repo, ".git", "info", "exclude")) as fh:
-            self.assertIn("/.opencode/", fh.read())
+            self.assertIn("/.opencode/agents/ljs-code.md", fh.read())
         self.assertIn("0 changed", e.run("--project", repo).stdout)
         r = e.run("--project", repo, "--uninstall")
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertFalse(os.path.exists(os.path.join(repo, ".opencode")))
         with open(os.path.join(repo, ".git", "info", "exclude")) as fh:
-            self.assertNotIn("/.opencode/", fh.read())
+            self.assertNotIn(".opencode", fh.read())
         self.assertTrue(os.path.exists(os.path.join(e.runtime, "core", "guard.py")))
+
+    def project(self, e):
+        repo = os.path.join(e.home, "repo")
+        os.makedirs(repo)
+        git(repo, "init", "-q")
+        return repo
+
+    def untracked(self, repo):
+        r = subprocess.run(["git", "-C", repo, "ls-files", "--others", "--exclude-standard"],
+                           capture_output=True, text=True, check=True)
+        return r.stdout.split()
+
+    def test_project_exclude_is_narrow_user_skill_stays_visible(self):
+        e = Env(self)
+        repo = self.project(e)
+        self.assertEqual(e.run("--project", repo).returncode, 0)
+        mine = os.path.join(repo, ".opencode", "skills", "verify-app")
+        os.makedirs(mine)
+        with open(os.path.join(mine, "SKILL.md"), "w") as fh:
+            fh.write("x\n")
+        self.assertEqual(self.untracked(repo), [".opencode/skills/verify-app/SKILL.md"])
+        with open(os.path.join(repo, ".git", "info", "exclude")) as fh:
+            text = fh.read()
+        self.assertIn("/.opencode/skills/ljs-loop/", text)
+        self.assertIn("/.opencode/plugins/lj-stack-guard.js", text)
+        self.assertNotIn("\n/.opencode/\n", text)
+
+    def test_old_whole_dir_exclude_is_migrated(self):
+        e = Env(self)
+        repo = self.project(e)
+        e.run("--project", repo)
+        ex = os.path.join(repo, ".git", "info", "exclude")
+        proj = os.path.join(e.runtime, "projects")
+        self.assertTrue(os.listdir(proj))
+        with open(ex, "w") as fh:
+            fh.write("# mine\n/.opencode/\n")
+        r = e.run("--project", repo)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        text = open(ex).read()
+        self.assertIn("# mine", text)
+        self.assertNotIn("\n/.opencode/\n", "\n" + text)
+        self.assertIn("/.opencode/agents/ljs-code.md", text)
+        self.assertEqual(text.count("# lj-stack begin"), 1)
+        r = e.run("--project", repo, "--uninstall")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(open(ex).read(), "# mine\n")
 
 
 if __name__ == "__main__":

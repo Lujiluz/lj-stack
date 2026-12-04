@@ -30,6 +30,7 @@ root (lj-stack state excluded), so evidence from an older tree is detectably sta
 import argparse
 import contextlib
 import datetime as dt
+import glob
 import hashlib
 import importlib.util
 import json
@@ -94,6 +95,11 @@ def now():
     return dt.datetime.now().isoformat(timespec="seconds")
 
 
+def utc_stamp():
+    """UTC timestamp that sorts as text: layer `since` and feature `started_ts`."""
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 # ---------------------------------------------------------------- project + config
 
 def find_root(start):
@@ -123,6 +129,22 @@ def load_ladder(root):
     lad["policy"] = {**DEFAULT_POLICY, **lad.get("policy", {})}
     lad["_packs"] = pk
     return lad
+
+
+def valid_skill_path(p):
+    """True for a non-empty relative path with no '..' segment."""
+    return (isinstance(p, str) and bool(p.strip()) and not os.path.isabs(p)
+            and ".." not in p.replace("\\", "/").split("/"))
+
+
+def skill_dirs(lad):
+    """Skill dirs referenced by layers, as repo-relative paths without a trailing slash."""
+    out = []
+    for spec in (lad.get("layers") or {}).values():
+        sk = spec.get("skill") if isinstance(spec, dict) else None
+        if valid_skill_path(sk):
+            out.append(os.path.normpath(sk))
+    return sorted(set(out))
 
 
 def validate_ladder(lad, finding_parsers=None, coverage_re=None):
@@ -167,6 +189,14 @@ def validate_ladder(lad, finding_parsers=None, coverage_re=None):
         if when != "always" and not (isinstance(when, dict) and isinstance(when.get("paths"), list)
                                      and when["paths"]):
             errs.append(f"{where}.when: \"always\" or {{\"paths\": [globs]}}")
+        sk = spec.get("skill")
+        if sk is not None and not valid_skill_path(sk):
+            errs.append(f"{where}.skill: relative path to the skill dir, without '..'")
+        if spec.get("since") is not None and not isinstance(spec["since"], str):
+            errs.append(f"{where}.since: UTC timestamp string written by setup apply")
+        rq = spec.get("requires")
+        if rq is not None and not (isinstance(rq, list) and all(isinstance(x, str) and x.strip() for x in rq)):
+            errs.append(f"{where}.requires: list of command names or $ENV names")
     dv = lad.get("default_verify", [])
     unknown = [x for x in dv if x not in layers]
     if unknown:
@@ -362,6 +392,28 @@ def cache_dir(root):
     return d
 
 
+EVIDENCE_KEEP = 5
+
+
+def evidence_dir(root, layer, fp):
+    """Per (layer, tree fingerprint) dir that survives the run, outside the tree (D-93)."""
+    return os.path.join(cache_dir(root), "evidence", layer, fp[:12])
+
+
+def prune_evidence(root, layer, keep_fp):
+    """Keep the newest EVIDENCE_KEEP fp dirs of a layer by mtime; the current one always stays."""
+    base = os.path.dirname(evidence_dir(root, layer, keep_fp))
+    if not os.path.isdir(base):
+        return
+    cur = os.path.basename(evidence_dir(root, layer, keep_fp))
+    dirs = [os.path.join(base, d) for d in os.listdir(base) if os.path.isdir(os.path.join(base, d))]
+    dirs.sort(key=os.path.getmtime, reverse=True)
+    keep = {os.path.join(base, cur)} | set(dirs[:EVIDENCE_KEEP])
+    for d in dirs:
+        if d not in keep:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def baseline_path(root):
     return os.path.join(cache_dir(root), "baseline.json")
 
@@ -506,12 +558,12 @@ def parse_sarif(text):
 FINDING_PARSERS = {"lines": parse_lines, "sarif": parse_sarif}
 
 
-def run_shell(root, cmd, log_name):
+def run_shell(root, cmd, log_name, extra_env=None):
     """Run cmd in root with $LJS_TMP set to a fresh dir outside the tree (D-22)."""
     tmp = tempfile.mkdtemp(prefix="ljs-run-")
     try:
         r = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True,
-                           env={**os.environ, "LJS_TMP": tmp})
+                           env={**os.environ, **(extra_env or {}), "LJS_TMP": tmp})
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     out = r.stdout + r.stderr
@@ -587,11 +639,16 @@ def cmd_start(a):
         except LjsError as e:
             print(f"⚠ baseline failed, fix it and run `ljs baseline` before changing code: {e}")
     sha = git(a.root, "rev-parse", "HEAD").strip()
+    for sk in skill_dirs(lad):
+        if git(a.root, "status", "--porcelain", "--", sk).strip():
+            print(f"⚠ {sk} has uncommitted files: commit it (and the ladder change) first, or `ljs check` "
+                  "cannot see edits to it and its layer's `when` globs fire on every run")
 
     def apply(data):
         f = guard(data)
         f["status"] = "in_progress"
         f.setdefault("started_at", today().isoformat())
+        f.setdefault("started_ts", utc_stamp())
         f.setdefault("base_sha", sha)
 
     update_state(a.root, apply)
@@ -750,6 +807,23 @@ def judge(spec, layer, rc, out, base, packs=None, root=None):
     return result
 
 
+def reset_evidence(ev, snap=None):
+    """Empty the evidence dir, or restore it from `snap`, so a rerun starts clean."""
+    shutil.rmtree(ev, ignore_errors=True)
+    if snap:
+        shutil.copytree(snap, ev)
+    else:
+        os.makedirs(ev)
+
+
+def snapshot_evidence(ev):
+    """Copy of the evidence dir taken before a command, restored before its reruns."""
+    snap = tempfile.mkdtemp(prefix="ljs-evsnap-")
+    shutil.rmtree(snap)
+    shutil.copytree(ev, snap)
+    return snap
+
+
 def run_layer(root, lad, f, layer, cmd_override=None, emit=None):
     """Run one layer for feature f; on pass hand evidence to emit (default: add to f). True if passed."""
     emit = emit or (lambda lay, fp_, lines_: add_evidence(f, lay, fp_, lines_))
@@ -762,7 +836,10 @@ def run_layer(root, lad, f, layer, cmd_override=None, emit=None):
     when = spec.get("when", "always")
     if when != "always" and not cmd_override:
         since = f.get("base_sha") or "HEAD"
-        hit = [p for p in changed_files(root, since) if matches_any(p, when["paths"])]
+        globs = list(when["paths"])
+        if valid_skill_path(spec.get("skill")):
+            globs.append(os.path.normpath(spec["skill"]) + "/**")
+        hit = [p for p in changed_files(root, since) if matches_any(p, globs)]
         if not hit:
             line = evidence_line(layer, "skipped:no-matching-paths", "PASS skipped", sha, fp)
             emit(layer, fp, [line])
@@ -775,15 +852,29 @@ def run_layer(root, lad, f, layer, cmd_override=None, emit=None):
     before = set(untracked(root))
     ok_all, lines = True, []
     name = None if cmd_override else spec.get("name")
+    ev = evidence_dir(root, layer, fp)
+    reset_evidence(ev)
+    env = {"LJS_EVIDENCE": ev}
     for i, c in enumerate(cmds):
+        for old in glob.glob(os.path.join(cache_dir(root), glob.escape(f"{f['id']}-{layer}-{i}-rerun") + "*.log")):
+            os.remove(old)
         label = (f"{name}[{i}]" if len(cmds) > 1 else name) if name else c
-        rc, out, log = run_shell(root, c, f"{f['id']}-{layer}-{i}.log")
-        result = judge(spec, layer, rc, out, base, lad.get("_packs"), root)
-        if not result.startswith(("exit 0", "PASS")) and rc != 0 and retries:
-            reruns = [run_shell(root, c, f"{f['id']}-{layer}-{i}-rerun{k}.log")[0]
-                      for k in range(1, retries + 1)]
-            if any(r == 0 for r in reruns):
-                result = f"FLAKY exit {rc} then {reruns}"
+        snap = snapshot_evidence(ev) if retries and i else None
+        try:
+            rc, out, log = run_shell(root, c, f"{f['id']}-{layer}-{i}.log", env)
+            result = judge(spec, layer, rc, out, base, lad.get("_packs"), root)
+            if not result.startswith(("exit 0", "PASS")) and rc != 0 and retries:
+                reruns = []
+                for k in range(1, retries + 1):
+                    reset_evidence(ev, snap)
+                    reruns.append(run_shell(root, c, f"{f['id']}-{layer}-{i}-rerun{k}.log", env)[0])
+                    if reruns[-1] == 0:
+                        break
+                if reruns[-1] == 0:
+                    result = f"FLAKY exit {rc} then {reruns}"
+        finally:
+            if snap:
+                shutil.rmtree(snap, ignore_errors=True)
         passed = result.startswith(("exit 0", "PASS"))
         ok_all &= passed
         print(f"{'✓' if passed else '✗'} {layer} {label} — {result}  (log: {log})")
@@ -796,6 +887,10 @@ def run_layer(root, lad, f, layer, cmd_override=None, emit=None):
         print(f"✗ {layer} changed the tree while running, so its evidence would be stale at once. "
               "Ignore build/test outputs in .gitignore" + (": " + ", ".join(touched[:10]) if touched else ""))
         return False
+    if ok_all and spec.get("skill") and not cmd_override and not os.listdir(ev):
+        print(f"✗ {layer} no evidence: cleanup removed it or the skill never wrote it ({ev})")
+        return False
+    prune_evidence(root, layer, fp)
     if ok_all:
         emit(layer, fp, lines)
     return ok_all
@@ -810,15 +905,30 @@ def cmd_run(a):
     lad = load_ladder(a.root)
     data = load(a.root)
     f = feature(data, a.id)
+    if f.get("status") != "in_progress":
+        die(f"{a.id} is {f.get('status', 'not_started')}: `ljs run` records evidence on the feature, so it needs "
+            "an in_progress one. To prove a new layer, run its command directly (and `ljs doctor`)")
     ok = run_layer(a.root, lad, f, a.layer, a.cmd, evidence_sink(a.root, a.id))
     if ok:
         print("✓ evidence recorded")
     return 0 if ok else 1
 
 
+def layer_applies(spec, f):
+    """False when the layer was added (`since`) after the feature started, or the feature predates timestamps."""
+    since = (spec or {}).get("since")
+    if not since or f.get("status", "not_started") == "not_started":
+        return True
+    return (f.get("started_ts") or "") >= since
+
+
 def layers_for(lad, f):
+    """Layers a feature must pass: its own `verification`, else default_verify minus layers added after it started."""
     ls = [v for v in f.get("verification", []) if isinstance(v, str) and LAYER_RE.match(v)]
-    return ls or list(lad.get("default_verify") or sorted(lad["layers"]))
+    if ls:
+        return ls
+    dv = lad.get("default_verify") or sorted(lad["layers"])
+    return [x for x in dv if layer_applies(lad["layers"].get(x), f)]
 
 
 def cmd_verify(a):

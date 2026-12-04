@@ -11,6 +11,9 @@ Run `ljs --repo <checkout> doctor` (add `--json` to parse it). It is read-only. 
 - `baseline` warn: run `ljs baseline` on a clean tree.
 - `guard` fail: a protected path is not blocked; check `protected_paths` in the ladder.
 - `conventions` warn: the reviewer falls back to general principles; run `ljs setup conventions`.
+- `skill X` fail: the layer's `skill` dir lacks `SKILL.md`, its `name` differs from the dir name, or the first `run` command is not an executable script inside the dir; fix the skill (re-run `/init-verification-ladder`) or drop `skill` from the layer.
+- `requires X` fail/warn: a tool the layer needs is missing (fail when the layer is in `default_verify`, warn otherwise); install it, or set the layer aside with `ljs setup apply --skip X`.
+- `verify doctor X` warn: the skill's own `scripts/doctor.sh` failed; the message is its last output line (often a stopped docker daemon or a leftover container). Fix the machine state and re-run doctor.
 - `models` warn/fail: run `ljs models set --available ...`.
 
 Offer to apply the fixes that are commands; do not edit files by hand.
