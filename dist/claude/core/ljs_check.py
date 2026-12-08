@@ -10,6 +10,7 @@ import re
 import subprocess
 
 import ljs
+import ljs_formal
 
 MISSING = object()
 ADDED_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -18,6 +19,7 @@ ADDED_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 def run(root, lad, data, fid=None):
     """Return (violations, warnings) for the project, scoped to feature fid if given."""
     v, w = check_features(lad, data)
+    w += ljs_formal.stale_warnings(root, lad)
     f = pick_feature(data, fid)
     base, why = diff_base(root, f)
     if base is None:
@@ -205,6 +207,28 @@ def check_suppress(ctx, rules, v, w):
                 split(ctx, v, w, path, msg)
 
 
+BOOKKEEPING = ("proof", "sync_commit", "sync_hash")
+
+
+def strip_bookkeeping(text):
+    """Parsed ladder JSON without formal check proof and sync fields, or None when it is not valid."""
+    try:
+        lad = json.loads(text)
+        for spec in (lad.get("layers") or {}).values():
+            for c in ((spec.get("formal") or {}).get("checks") or []):
+                for k in BOOKKEEPING:
+                    c.pop(k, None)
+        return lad
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
+def bookkeeping_only(ctx, path):
+    """True when ladder.json differs from the base only in formal proof and sync fields."""
+    old, new = strip_bookkeeping(ctx.old_text(path)), strip_bookkeeping(ctx.new_text(path))
+    return old is not None and old == new
+
+
 def check_weakening(ctx):
     v, w = [], []
     gates = [ljs.STATE_DIR + "/ladder.json", ljs.STATE_DIR + "/lint/**"] \
@@ -213,6 +237,8 @@ def check_weakening(ctx):
         + [d + "/**" for d in ljs.skill_dirs(ctx.lad)]
     for path, st in sorted(ctx.changes.items()):
         if st in ("M", "D") and ljs.matches_any(path, gates):
+            if st == "M" and path == ljs.STATE_DIR + "/ladder.json" and bookkeeping_only(ctx, path):
+                continue
             split(ctx, v, w, path, f"weakening: gate file {path} {'deleted' if st == 'D' else 'modified'}")
     for p in ctx.packs:
         for gk in p.get("gate_keys", []):

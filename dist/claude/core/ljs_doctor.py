@@ -9,11 +9,12 @@ import sys
 import tempfile
 
 import ljs
+import ljs_formal
 import ljs_lint
 import ljs_models
 import ljs_setup
 
-OK, WARN, FAIL = "ok", "warn", "fail"
+OK, INFO, WARN, FAIL = "ok", "info", "warn", "fail"
 
 
 def first_word(cmd):
@@ -67,6 +68,7 @@ def checks(root):
         skill_checks(root, lad, add)
         node_checks(root, lad, add)
         lint_checks(root, lad, add)
+        formal_checks(root, lad, add)
         prot = lad.get("protected_paths") or []
         if prot:
             add("guard", *guard_probe(root, prot))
@@ -217,6 +219,26 @@ def lint_checks(root, lad, add):
         add("lint-rules layer", WARN, "rules are registered but no lint-rules layer runs their tests: `ljs lint wire <id> --verify`")
 
 
+def formal_checks(root, lad, add):
+    """Warn (never fail) about formal checks without red+green proof, covering no file, or out of sync.
+    With no formal check at all, always print an info hint (worded differently once declined in setup)."""
+    if not ljs_formal.all_checks(lad):
+        if "formal" in (lad.get("setup") or {}).get("declined", []):
+            add("formal", INFO, "declined in setup; enable any time with /init-formal-verification-ladder")
+        else:
+            add("formal", INFO, "no formal checks: for concurrency, locks or state machines run /init-formal-verification-ladder")
+        return
+    for layer, _, c in ljs_formal.all_checks(lad):
+        name = f"formal {layer}/{c['id']}"
+        if ljs_formal.proof_state(c) != "green":
+            add(name, WARN, f"no red+green proof: run `ljs formal prove {layer} {c['id']}`")
+        elif not any(ljs.matches_any(p, c["covers"]) for p in ljs_formal.tree_files(root)):
+            add(name, WARN, "covers matches no file in the repo")
+        else:
+            why = ljs_formal.stale_reason(root, c)
+            add(name, WARN if why else OK, f"stale: {why}" if why else f"in sync at {c.get('sync_commit')}, proof {c['proof']['green']}")
+
+
 def dirty_paths(root):
     """Paths with uncommitted changes (tracked or untracked), relative to root; empty outside git."""
     got = set()
@@ -260,7 +282,7 @@ def cmd_doctor(a):
     if a.json:
         print(json.dumps(res, indent=2))
     else:
-        mark = {OK: "✓", WARN: "⚠", FAIL: "✗"}
+        mark = {OK: "✓", INFO: "ℹ", WARN: "⚠", FAIL: "✗"}
         for r in res:
             print(f"{mark[r['status']]} {r['check']:<16} {r['message']}")
     bad = sum(r["status"] == FAIL for r in res)

@@ -40,7 +40,7 @@ class OpencodeGenerate(unittest.TestCase):
         self.assertIn(".opencode/skills", init)
         self.assertNotIn(".claude/skills", init)
         self.assertIn("Lauren Tan", files["NOTICE"][0])
-        self.assertEqual(files["VERSION"][0].strip(), "0.7.0")
+        self.assertEqual(files["VERSION"][0].strip(), "0.8.0")
 
     def test_agent_frontmatter(self):
         files = oc.build()

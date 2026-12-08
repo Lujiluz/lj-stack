@@ -15,11 +15,18 @@ pstack
         (copied unchanged)
     maintain-verification-ladder/SKILL.md
         from pstack/skills/maintain-verification-skill/SKILL.md
+    init-formal-verification-ladder/SKILL.md
+        from pstack/skills/create-formal-verification-skill/SKILL.md
+    maintain-formal-verification-ladder/SKILL.md
+        from pstack/skills/maintain-formal-verification-skill/SKILL.md
 
   The adaptations: skill location comes from the adapter, the generated skill
   must ship scripts/verify.sh and scripts/doctor.sh and write evidence to
   $LJS_EVIDENCE, the skill ends by registering a ladder layer and one green
-  `ljs run`, and the user (not the skill) commits.
+  `ljs run`, and the user (not the skill) commits. The formal skills record
+  coverage and the sync point in the ladder (`ljs formal register|stamp`), prove
+  the failing break with `ljs formal prove`, and drop the reference to the
+  statechart skill.
 
   MIT License
 

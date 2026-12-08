@@ -194,6 +194,7 @@ def validate_ladder(lad, finding_parsers=None, coverage_re=None):
             errs.append(f"{where}.skill: relative path to the skill dir, without '..'")
         if spec.get("since") is not None and not isinstance(spec["since"], str):
             errs.append(f"{where}.since: UTC timestamp string written by setup apply")
+        errs += validate_formal(where, spec)
         rq = spec.get("requires")
         if rq is not None and not (isinstance(rq, list) and all(isinstance(x, str) and x.strip() for x in rq)):
             errs.append(f"{where}.requires: list of command names or $ENV names")
@@ -205,6 +206,66 @@ def validate_ladder(lad, finding_parsers=None, coverage_re=None):
     if bad:
         errs.append(f"checks: unknown {', '.join(bad)}; known: {', '.join(CHECKS)}")
     return errs + validate_lint_rules(lad.get("lint_rules"), layers)
+
+
+FORMAL_STR = ("property", "tool", "red_pattern", "bounds", "sync_commit", "sync_hash")
+
+
+def validate_formal(where, spec):
+    """Problems with a layer's optional `formal: {checks: [...]}` entry; empty means valid."""
+    fm = spec.get("formal")
+    if fm is None:
+        return []
+    w = f"{where}.formal"
+    checks = fm.get("checks") if isinstance(fm, dict) else None
+    if not isinstance(checks, list) or not checks:
+        return [f"{w}: must be {{\"checks\": [..]}} with at least one check"]
+    errs, seen = [], set()
+    if not valid_skill_path(spec.get("skill")):
+        errs.append(f"{w}: needs the layer's `skill` (its scripts/formal.sh runs the checks)")
+    for i, c in enumerate(checks):
+        cw = f"{w}.checks[{i}]"
+        if not isinstance(c, dict):
+            errs.append(f"{cw}: must be an object")
+            continue
+        cid = c.get("id")
+        if not isinstance(cid, str) or not LINT_ID.match(cid):
+            errs.append(f"{cw}.id: lowercase letters, digits and dashes, starting with a letter")
+        elif cid in seen:
+            errs.append(f"{cw}.id: duplicate {cid!r}")
+        else:
+            seen.add(cid)
+        for k in ("property", "tool", "red_pattern"):
+            if not (isinstance(c.get(k), str) and c[k].strip()):
+                errs.append(f"{cw}.{k}: non-empty string")
+        for k in FORMAL_STR[3:]:
+            if k in c and not (isinstance(c[k], str) and c[k]):
+                errs.append(f"{cw}.{k}: non-empty string")
+        cov = c.get("covers")
+        if not (isinstance(cov, list) and cov and all(isinstance(x, str) and x for x in cov)):
+            errs.append(f"{cw}.covers: non-empty list of globs")
+        if not valid_skill_path(c.get("break")):
+            errs.append(f"{cw}.break: patch path relative to the skill dir, without '..'")
+        proof = c.get("proof", {})
+        if not isinstance(proof, dict) or not all(k in ("red", "green") and isinstance(v, str)
+                                                  for k, v in proof.items()):
+            errs.append(f"{cw}.proof: object with string red/green")
+    return errs
+
+
+def formal_checks(spec):
+    """The formal checks of a layer spec, or []."""
+    fm = spec.get("formal") if isinstance(spec, dict) else None
+    return [c for c in (fm.get("checks") if isinstance(fm, dict) else None) or [] if isinstance(c, dict)]
+
+
+def effective_when(spec):
+    """The layer's `when`; a formal layer without one defaults to the union of its checks' `covers`."""
+    when = spec.get("when")
+    if when is None:
+        globs = [g for c in formal_checks(spec) for g in c.get("covers", [])]
+        return {"paths": globs} if globs else "always"
+    return when
 
 
 def validate_lint_rules(rules, layers):
@@ -833,7 +894,7 @@ def run_layer(root, lad, f, layer, cmd_override=None, emit=None):
     spec = dict(spec or {})
     fp, sha = fingerprint(root), short_sha(root)
 
-    when = spec.get("when", "always")
+    when = effective_when(spec)
     if when != "always" and not cmd_override:
         since = f.get("base_sha") or "HEAD"
         globs = list(when["paths"])
@@ -1257,6 +1318,7 @@ def build_parser():
     s.add_argument("id")
     s.set_defaults(fn=cmd_context)
     import ljs_doctor
+    import ljs_formal
     import ljs_lint
     import ljs_models
     import ljs_setup
@@ -1264,6 +1326,7 @@ def build_parser():
     ljs_models.add_parser(sub)
     ljs_doctor.add_parser(sub)
     ljs_lint.add_parser(sub)
+    ljs_formal.add_parser(sub)
     return p
 
 

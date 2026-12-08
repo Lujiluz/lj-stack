@@ -67,7 +67,7 @@ class GenerateTest(unittest.TestCase):
                 self.assertNotIn("/statechart", content, rel)
                 self.assertNotIn("Cursor", content, rel)
                 self.assertNotIn(".cursor/", content, rel)
-        self.assertIn('"0.7.0"', files[".claude-plugin/plugin.json"][0])
+        self.assertIn('"0.8.0"', files[".claude-plugin/plugin.json"][0])
 
     def test_self_contained(self):
         files = generate.build()

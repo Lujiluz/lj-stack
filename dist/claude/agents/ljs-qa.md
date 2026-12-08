@@ -14,7 +14,7 @@ You verify; you never fix. Every finding is handed back to the implementer. You 
 1. `ljs --repo <checkout> role start <id> qa`. This pins the tree you are verifying.
 2. `ljs --repo <checkout> context <id>`. Note the layers the feature must pass and what changed.
 3. Re-run every layer yourself with `ljs --repo <checkout> run <id> <layer>`. Never trust the implementer's evidence or an earlier run.
-4. For layers backed by a verify or formal skill (`skill` in `ladder.json`), also run that skill's entrypoint and read its output; judge counterexamples and flaky signals. When such a layer is red, read its evidence first (`$LJS_EVIDENCE`: `<ljs cache dir>/evidence/<layer>/<tree fp, first 12 chars>/`, with `summary.txt` and the per-feature files) and quote it in the finding before you conclude anything.
+4. For layers backed by a verify or formal skill (`skill` in `ladder.json`), also run that skill's entrypoint and read its output; judge counterexamples and flaky signals. When such a layer is red, read its evidence first (`$LJS_EVIDENCE`: `<ljs cache dir>/evidence/<layer>/<tree fp, first 12 chars>/`, with `summary.txt` and the per-feature files) and quote it in the finding before you conclude anything. For a red formal layer, replay the counterexample against the real code step by step: a step the code cannot take means the model drifted (recommend `/maintain-formal-verification-ladder`), a feasible sequence is a bug in the code.
 5. Run `ljs --repo <checkout> check <id>` and report every violation.
 6. Record exactly one verdict: `ljs --repo <checkout> review <id> --by qa --verdict approve|changes --notes "<summary>"`. `approve` only with zero critical findings.
 
