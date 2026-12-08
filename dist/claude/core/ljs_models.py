@@ -7,6 +7,8 @@ confirmed `available` models, the budget and per-role overrides; defaults come f
 import json
 import os
 
+SCHEMA_MODELS = 1
+
 ROLE_TIERS = {"plan": "deep", "code": "build", "qa": "check", "reviewer": "judge", "ask": "fast"}
 BUDGETS = ("large", "medium", "small")
 EFFORTS = ("low", "medium", "high")
@@ -59,8 +61,11 @@ def validate(cfg, provider=None):
     if not isinstance(cfg, dict):
         return ["top level must be an object"]
     errs = []
-    if cfg.get("version") != 1:
-        errs.append("version must be 1")
+    import ljs
+    bad = ljs.schema_version_error("models config", cfg.get("version"), SCHEMA_MODELS,
+                                   "fix it by hand or re-run `ljs models set`")
+    if bad:
+        errs.append(bad)
     if cfg.get("provider", "claude") not in TIER_MODELS:
         errs.append(f"provider: one of {', '.join(TIER_MODELS)}")
     elif provider and cfg.get("provider", provider) != provider:
@@ -117,20 +122,18 @@ def resolve(provider=DEFAULT_PROVIDER, cfg=None):
 
 
 def parse_role(spec):
-    """`role=model[:effort]` -> (role, {model, effort?})."""
+    """`role=model` -> (role, {model}); an `:effort` suffix is rejected."""
     role, sep, rest = spec.partition("=")
     if not sep or not rest:
-        raise ModelsError(f"--role {spec!r}: expected role=model[:effort]")
-    model, _, effort = rest.partition(":")
-    out = {"model": model}
-    if effort:
-        out["effort"] = effort
-    return role, out
+        raise ModelsError(f"--role {spec!r}: expected role=model")
+    if ":" in rest.rsplit("/", 1)[-1] and rest.rsplit(":", 1)[-1] in EFFORTS:
+        raise ModelsError(f"--role {spec!r}: effort is fixed by the agent files; only the model can be set per role (role=model)")
+    return role, {"model": rest}
 
 
 def merged_config(old, available, budget, roles, clear, reset, provider=DEFAULT_PROVIDER):
     cfg = {} if (reset or not old) else json.loads(json.dumps(old))
-    cfg["version"] = 1
+    cfg["version"] = SCHEMA_MODELS
     cfg["provider"] = cfg.get("provider", provider)
     if available is not None:
         cfg["available"] = available
@@ -198,7 +201,7 @@ def add_parser(sub):
     s.add_argument("--provider", choices=sorted(TIER_MODELS), help="default: claude")
     s.add_argument("--available", help="comma-separated models confirmed to exist (never guess)")
     s.add_argument("--budget", choices=BUDGETS)
-    s.add_argument("--role", action="append", default=[], help="role=model[:effort]")
+    s.add_argument("--role", action="append", default=[], help="role=model (effort is fixed by the agent files)")
     s.add_argument("--clear-role", action="append", default=[])
     s.add_argument("--reset", action="store_true", help="drop the old config first")
     s.set_defaults(fn=cmd_set)

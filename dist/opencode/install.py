@@ -82,7 +82,8 @@ def desired_config(base, roles):
 
 def desired_runtime(runtime, bin_dir):
     out = {}
-    for rel, full in list(walk(HERE, RUNTIME_PARTS)) + [("VERSION", os.path.join(HERE, "VERSION"))]:
+    extra = [(n, os.path.join(HERE, n)) for n in ("VERSION", "LICENSE", "NOTICE")]
+    for rel, full in list(walk(HERE, RUNTIME_PARTS)) + extra:
         with open(full, "rb") as fh:
             out[os.path.join(runtime, rel)] = (fh.read(), os.access(full, os.X_OK))
     for name in LINKS:

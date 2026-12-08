@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -12,7 +12,11 @@ const mod = await import(pathToFileURL(join(dist, "plugins", "lj-stack-guard.js"
 const plugin = mod.default;
 
 const LJS = join(dist, "core", "ljs.py");
-const ljs = (dir, ...args) => spawnSync("python3", [LJS, "--repo", dir, ...args], { encoding: "utf8" });
+const cache = mkdtempSync(join(tmpdir(), "ljs-guard-cache-"));
+process.env.LJS_CACHE_DIR = cache;
+process.env.LJS_CONFIG_DIR = join(cache, "config");
+process.on("exit", () => rmSync(cache, { recursive: true, force: true }));
+const ljs = (dir, ...args) => spawnSync("python3", [LJS, "--repo", dir, ...args], { encoding: "utf8", env: process.env });
 const git = (dir, ...args) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
 
 function repo() {

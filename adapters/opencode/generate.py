@@ -74,6 +74,7 @@ def build(cfg=None):
     for rel, src in common.skill_tree():
         files["skills/" + rel] = (render(read(src)), False)
     files["NOTICE"] = (common.notice(), False)
+    files["LICENSE"] = (common.license_text(), False)
     files["plugins/lj-stack-guard.js"] = (read(os.path.join(HERE, "guard-plugin.js")), False)
     files["install.py"] = (read(os.path.join(HERE, "install.py")), True)
     files["VERSION"] = (VERSION + "\n", False)

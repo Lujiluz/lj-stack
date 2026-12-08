@@ -4,6 +4,8 @@ import subprocess
 import sys
 import threading
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolate  # noqa: F401,E402
 
 from shellcmds import PY, read_text
 from test_ljs import Base, HERE, ljs

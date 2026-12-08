@@ -35,6 +35,7 @@ def checks(root):
     def add(name, status, msg):
         out.append({"check": name, "status": status, "message": msg})
 
+    add("version", OK, "lj-stack " + (plugin_version() or "(unknown: running from source)"))
     v = sys.version_info
     add("python", OK if v >= (3, 9) else FAIL, f"{v.major}.{v.minor}.{v.micro}" + ("" if v >= (3, 9) else " (need 3.9+)"))
     add("git", OK if shutil.which("git") else FAIL, shutil.which("git") or "git not on PATH")
@@ -52,6 +53,7 @@ def checks(root):
         except ljs.LjsError as e:
             add("ladder", FAIL, str(e))
     if lad is not None:
+        unknown_key_checks(root, add)
         add("packs", OK if lad.get("packs") else WARN, ", ".join(lad.get("packs") or []) or "none (generic parsers only)")
         for layer, spec in sorted(lad["layers"].items()):
             for c in spec["run"]:
@@ -77,8 +79,13 @@ def checks(root):
     if os.path.isfile(path):
         if os.path.isfile(fl):
             try:
-                n = len(json.load(open(fl)).get("features", []))
-                add("features.json", OK, f"{n} features")
+                with open(fl, encoding="utf-8") as fh:
+                    fdata = json.load(fh)
+                bad = ljs.schema_version_error("features.json", fdata.get("version"), ljs.SCHEMA["features"])
+                if bad:
+                    add("features.json", FAIL, bad)
+                else:
+                    add("features.json", OK, f"{len(fdata.get('features', []))} features")
             except ValueError as e:
                 add("features.json", FAIL, f"invalid JSON: {e}")
         else:
@@ -100,6 +107,21 @@ def checks(root):
     except ljs_models.ModelsError as e:
         add("models", FAIL, str(e))
     return out
+
+
+def unknown_key_checks(root, add):
+    """WARN per ladder or layer key this lj-stack does not know (written by a newer lj-stack?)."""
+    try:
+        with open(os.path.join(root, ljs.STATE_DIR, "ladder.json"), encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return
+    hint = "written by a newer lj-stack? update lj-stack"
+    for k in sorted(k for k in raw if k not in ljs.LADDER_KEYS):
+        add("unknown key", WARN, f"unknown key '{k}' in ladder: {hint}")
+    for name, spec in sorted((raw.get("layers") or {}).items()):
+        for k in sorted(k for k in spec if k not in ljs.LAYER_KEYS) if isinstance(spec, dict) else []:
+            add("unknown key", WARN, f"unknown key '{k}' in layer {name}: {hint}")
 
 
 def skill_name(path):
@@ -283,19 +305,7 @@ def disk_hash(path):
     return None
 
 
-def plugin_version():
-    """Version of the plugin this core belongs to (opencode VERSION or claude plugin.json), or None."""
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    try:
-        with open(os.path.join(base, "VERSION"), encoding="utf-8") as fh:
-            return fh.read().strip() or None
-    except OSError:
-        pass
-    try:
-        with open(os.path.join(base, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
-            return json.load(fh).get("version")
-    except (OSError, ValueError):
-        return None
+plugin_version = ljs.plugin_version
 
 
 def opencode_checks(root, add):

@@ -4,6 +4,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolate  # noqa: F401,E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "core"))
@@ -255,7 +257,7 @@ class Models(Proj):
 
     def test_cli_roundtrip(self):
         rc, _, err = self.ljs("models", "set", "--available", "opus,sonnet", "--budget", "small",
-                              "--role", "ask=sonnet:low")
+                              "--role", "ask=sonnet")
         self.assertEqual(rc, 0, err)
         rc, out, _ = self.ljs("models", "show", "--json")
         data = json.loads(out)
@@ -263,6 +265,12 @@ class Models(Proj):
         self.assertEqual(data["roles"]["ask"]["model"], "sonnet")
         self.assertEqual(data["roles"]["reviewer"]["effort"], "low")
         self.assertEqual(data["roles"]["code"]["effort"], "low")
+
+    def test_effort_suffix_rejected(self):
+        rc, _, err = self.ljs("models", "set", "--available", "opus,sonnet", "--role", "ask=sonnet:low")
+        self.assertEqual(rc, 1)
+        self.assertIn("effort is fixed by the agent files", err)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "cfg", "models.json")))
 
     def test_bad_role_rejected(self):
         rc, _, err = self.ljs("models", "set", "--role", "boss=opus")
@@ -449,6 +457,82 @@ class TestRunner(Proj):
         rc, _, err = self.ljs("setup", "testrunner", "vitest")
         self.assertNotEqual(rc, 0)
         self.assertIn("package.json", err)
+
+
+class ImportFeatures(Proj):
+    LIST = {"features": [
+        {"id": "a", "title": "Alpha", "status": "in_progress", "priority": 2, "dependencies": ["b", "ghost"],
+         "evidence": ["x"], "verification": ["B1"], "notes": "old note"},
+        {"id": "b", "name": "Beta", "passes": True},
+        {"title": "Gamma thing", "status": "not_started", "priority": 1, "dependencies": ["a"]},
+        {"id": "zzz"},
+        "junk",
+    ]}
+
+    def setUp(self):
+        super().setUp()
+        self.go()
+        self.assertEqual(self.ljs("setup", "apply")[0], 0)
+        self.write("feature_list.json", json.dumps(self.LIST))
+        self.src = read_text(os.path.join(self.repo, "feature_list.json"))
+
+    def feats(self):
+        with open(os.path.join(self.repo, ".ljs", "features.json")) as fh:
+            return json.load(fh)
+
+    def test_detect_lists_candidates(self):
+        self.write("docs/features.json", "[]")
+        self.write("node_modules/features.json", json.dumps(self.LIST))
+        self.write("sub/feature-list.json", json.dumps([{"title": "T"}]))
+        self.assertEqual(ljs_setup.detect(self.repo)["feature_lists"], ["feature_list.json", "sub/feature-list.json"])
+
+    def test_dry_run_writes_nothing(self):
+        before = self.feats()
+        rc, out, _ = self.ljs("setup", "import-features", "feature_list.json", "--dry-run")
+        self.assertEqual(rc, 0)
+        self.assertIn("would import 2 feature(s)", out)
+        self.assertIn("archive 1 done", out)
+        self.assertIn("2 rejected", out)
+        self.assertEqual(self.feats(), before)
+
+    def test_import_shapes_and_is_idempotent(self):
+        rc, out, err = self.ljs("setup", "import-features", os.path.join(self.repo, "feature_list.json"))
+        self.assertEqual(rc, 0, err)
+        data = self.feats()
+        by = {f["id"]: f for f in data["features"]}
+        self.assertEqual(sorted(by), ["a", "gamma-thing"])
+        self.assertEqual([f["id"] for f in data["features"]], ["gamma-thing", "a"])
+        a = by["a"]
+        self.assertEqual(a["status"], "not_started")
+        self.assertEqual((a["verification"], a["evidence"], a["attempts"], a["reviews"], a["roles"]), ([], [], [], [], {}))
+        self.assertEqual(a["dependencies"], [])
+        self.assertIn("old status: in_progress", a["notes"])
+        self.assertIn("ghost", a["notes"])
+        self.assertIn("old note", a["notes"])
+        self.assertEqual(by["gamma-thing"]["dependencies"], ["a"])
+        self.assertEqual(data["archived_summary"], ["b: done in feature_list.json, not verified by lj-stack"])
+        self.assertNotIn("passing", {f["status"] for f in data["features"]})
+        self.assertEqual(read_text(os.path.join(self.repo, "feature_list.json")), self.src)
+        after = self.feats()
+        rc, out, _ = self.ljs("setup", "import-features", "feature_list.json")
+        self.assertIn("imported 0 feature(s)", out)
+        self.assertIn("skip 3 already known", out)
+        self.assertEqual(self.feats(), after)
+        self.assertEqual(self.ljs("check")[0], 0)
+
+    def test_bad_inputs(self):
+        self.write("x.json", "{not json")
+        self.assertNotEqual(self.ljs("setup", "import-features", "x.json")[0], 0)
+        self.write("y.json", json.dumps({"features": [{"id": "q"}]}))
+        rc, _, err = self.ljs("setup", "import-features", "y.json")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("no usable item", err)
+        self.assertNotEqual(self.ljs("setup", "import-features", "missing.json")[0], 0)
+
+    def test_decline_import_recorded(self):
+        self.assertEqual(self.ljs("setup", "apply", "--decline", "import")[0], 0)
+        self.assertEqual(self.ladder()["setup"]["declined"], ["import"])
+        self.assertEqual(self.ljs("setup", "apply", "--decline", "bogus")[0] != 0, True)
 
 
 if __name__ == "__main__":

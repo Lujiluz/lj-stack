@@ -1,9 +1,15 @@
 PYTHON ?= python3
 
-.PHONY: test test-integration lint-strings build check-drift validate-claude
+.PHONY: test test-clean-home test-integration lint-strings build check-drift validate-claude
 
 test: lint-strings check-drift
 	$(PYTHON) -m unittest discover -s tests -v
+
+# D-130: the suite must not write under the real cache/config dirs.
+test-clean-home:
+	@h=$$(mktemp -d) && HOME=$$h XDG_CACHE_HOME= XDG_CONFIG_HOME= $(PYTHON) -m unittest discover -s tests && \
+	  { test ! -e $$h/.cache/lj-stack && test ! -e $$h/.config/lj-stack && echo "clean home ok" && rm -rf $$h; } \
+	  || { echo "FAIL: test run left state in $$h"; exit 1; }
 
 # Needs network, go, npm (builds plugins, runs npm install).
 test-integration:

@@ -4,6 +4,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolate  # noqa: F401,E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTALL = os.path.join(ROOT, "dist", "opencode", "install.py")
@@ -43,7 +45,7 @@ class Install(unittest.TestCase):
                   "skills/init-verification-ladder/references/feature-map-example/create-note.md",
                   "skills/maintain-verification-ladder/SKILL.md"):
             self.assertTrue(os.path.exists(os.path.join(e.oc, p)), p)
-        for p in ("core/ljs.py", "core/guard.py", "packs", "VERSION", "install-manifest.json"):
+        for p in ("core/ljs.py", "core/guard.py", "packs", "VERSION", "LICENSE", "NOTICE", "install-manifest.json"):
             self.assertTrue(os.path.exists(os.path.join(e.runtime, p)), p)
         link = os.path.join(e.bin, "ljs")
         self.assertTrue(os.path.islink(link))

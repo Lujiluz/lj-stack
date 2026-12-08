@@ -83,6 +83,7 @@ def build(cfg=None):
     for rel, src in common.skill_tree():
         files["skills/" + rel] = (render(read(src)), False)
     files["NOTICE"] = (common.notice(), False)
+    files["LICENSE"] = (common.license_text(), False)
     files["hooks/hooks.json"] = (json.dumps(HOOKS, indent=2) + "\n", False)
     files.update(common.runtime_files())
     return files

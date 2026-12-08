@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolate  # noqa: F401,E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "core"))
@@ -489,7 +491,7 @@ class TestUnits(unittest.TestCase):
                                                                   "when": "touches"}},
                "default_verify": ["A9"]}
         errs = "\n".join(ljs.validate_ladder(bad))
-        for want in ("version must be 1", "layers.X1", "layers.X1.run", "layers.B1.mode",
+        for want in ("newer than this lj-stack", "layers.X1", "layers.X1.run", "layers.B1.mode",
                      "layers.B1.when", "unknown layers: A9"):
             self.assertIn(want, errs)
 

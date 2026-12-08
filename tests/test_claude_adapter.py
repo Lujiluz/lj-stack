@@ -4,6 +4,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolate  # noqa: F401,E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "adapters", "claude"))
@@ -62,12 +64,13 @@ class GenerateTest(unittest.TestCase):
         self.assertNotIn(".opencode/skills", init)
         self.assertIn("pstack", init)
         self.assertIn("Lauren Tan", files["NOTICE"][0])
+        self.assertIn("Copyright (c) 2026 Zulfajri", files["LICENSE"][0])
         for rel, (content, _) in files.items():
             if rel.startswith("skills/"):
                 self.assertNotIn("/statechart", content, rel)
                 self.assertNotIn("Cursor", content, rel)
                 self.assertNotIn(".cursor/", content, rel)
-        self.assertIn('"0.8.1"', files[".claude-plugin/plugin.json"][0])
+        self.assertIn('"0.9.0"', files[".claude-plugin/plugin.json"][0])
 
     def test_self_contained(self):
         files = generate.build()

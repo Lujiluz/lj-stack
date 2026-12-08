@@ -21,6 +21,8 @@ nearest directory (from --repo, default cwd) that holds .ljs/ladder.json.
   check    [<id>]                        features + diff rules (weakening, opt-in checks)
   archive  [--keep-days N] [--dry-run]   move old passing/superseded features to .ljs/archive/
   context  <id>                          compact JSON view of one feature
+  migrate  [--check] [--dry-run]         upgrade .ljs/ files to the schema this lj-stack reads
+  --version                              print the plugin version
 
 Evidence lines are generated, never typed:
   "YYYY-MM-DD: <layer> <cmd> — <result> @ <sha> tree:<fingerprint>"
@@ -68,6 +70,11 @@ DEFAULT_POLICY = {
     "orchestrator_no_edit": True,
 }
 CHECKS = ("weakening", "comments", "toplevel", "pin")
+SCHEMA = {"ladder": 1, "features": 1}
+LADDER_KEYS = ("$schema", "version", "packs", "layers", "default_verify", "protected_paths", "policy",
+               "checks", "setup", "lint_rules")
+LAYER_KEYS = ("run", "mode", "parser", "coverage", "name", "flaky_retries", "skill", "since", "requires",
+              "when", "formal")
 LINT_ENGINES = ("config", "golangci-analyzer", "eslint-rule", "ast-grep", "grep")
 LINT_ID = re.compile(r"^[a-z][a-z0-9-]*$")
 
@@ -113,6 +120,32 @@ def find_root(start):
         d = parent
 
 
+def schema_version_error(name, ver, current, fix="run 'ljs migrate'"):
+    """Message for a state file whose `version` is not the one this lj-stack reads, else None."""
+    if not isinstance(ver, int) or isinstance(ver, bool):
+        return f"{name}: missing schema version (expected \"version\": {current})"
+    if ver < current:
+        return f"{name} is schema v{ver}, this lj-stack needs v{current}: {fix}"
+    if ver > current:
+        return f"{name} is schema v{ver}, newer than this lj-stack (v{current}): update lj-stack"
+    return None
+
+
+def plugin_version():
+    """Version of the plugin this core belongs to (opencode VERSION or claude plugin.json), or None."""
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        with open(os.path.join(base, "VERSION"), encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(base, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
+            return json.load(fh).get("version")
+    except (OSError, ValueError):
+        return None
+
+
 def load_ladder(root):
     path = os.path.join(root, STATE_DIR, "ladder.json")
     try:
@@ -122,6 +155,9 @@ def load_ladder(root):
         die(f"{path}: invalid JSON: {e}")
     if not isinstance(lad, dict):
         die(f"{path}: top level must be an object")
+    bad = schema_version_error("ladder.json", lad.get("version"), SCHEMA["ladder"])
+    if bad:
+        die(bad)
     pk = load_packs(lad.get("packs") or [])
     errs = validate_ladder(lad, pk["finding_parsers"], pk["coverage_re"])
     if errs:
@@ -154,8 +190,9 @@ def validate_ladder(lad, finding_parsers=None, coverage_re=None):
     errs = []
     if not isinstance(lad, dict):
         return ["top level must be an object"]
-    if lad.get("version") != 1:
-        errs.append("version must be 1")
+    bad = schema_version_error("ladder.json", lad.get("version"), SCHEMA["ladder"])
+    if bad:
+        errs.append(bad)
     layers = lad.get("layers")
     if not isinstance(layers, dict) or not layers:
         return errs + ["layers must be a non-empty object"]
@@ -346,7 +383,12 @@ def load(root):
         die(f"no {STATE_DIR}/features.json in {root} — run `ljs init`")
     with open(p, encoding="utf-8") as f:
         text = f.read()
-    return json.loads(text)
+    data = json.loads(text)
+    if isinstance(data, dict):
+        bad = schema_version_error("features.json", data.get("version"), SCHEMA["features"])
+        if bad:
+            die(bad)
+    return data
 
 
 def save(root, data):
@@ -1241,6 +1283,7 @@ def cmd_context(a):
 def build_parser():
     p = argparse.ArgumentParser(prog="ljs", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"lj-stack {plugin_version() or '(unknown)'}")
     p.add_argument("--repo", default=os.getcwd(), help="any path inside the project (default: cwd)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -1320,8 +1363,10 @@ def build_parser():
     import ljs_doctor
     import ljs_formal
     import ljs_lint
+    import ljs_migrate
     import ljs_models
     import ljs_setup
+    ljs_migrate.add_parser(sub)
     ljs_setup.add_parser(sub)
     ljs_models.add_parser(sub)
     ljs_doctor.add_parser(sub)

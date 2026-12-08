@@ -202,6 +202,149 @@ def repo_commands(root):
     return out
 
 
+FEATURE_LIST_NAMES = ("feature_list.json", "feature-list.json", "features.json")
+FEATURE_LIST_SKIP = {".git", ".ljs", "node_modules", "vendor"}
+DONE_STATUSES = {"passing", "done", "complete", "completed"}
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def first_text(item, keys):
+    for k in keys:
+        v = item.get(k)
+        if isinstance(v, str) and v.strip():
+            return k, v.strip()
+    return None, ""
+
+
+def parse_feature_list(data):
+    """Return (accepted, rejected_count) for an object with `features` or a bare array; None if not a list."""
+    items = data.get("features") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return None
+    out, rejected = [], 0
+    for it in items:
+        if not isinstance(it, dict):
+            rejected += 1
+            continue
+        tkey, title = first_text(it, ("title", "name", "description"))
+        raw = it.get("id")
+        fid = str(raw).strip() if isinstance(raw, (str, int)) and not isinstance(raw, bool) else ""
+        fid = fid or slug(title)
+        if not title or not fid:
+            rejected += 1
+            continue
+        status = str(it.get("status") or "").strip().lower()
+        done = status in DONE_STATUSES or it.get("passes") is True
+        behavior = it.get("user_visible_behavior")
+        if not isinstance(behavior, str) or not behavior.strip():
+            behavior = it.get("description") if tkey != "description" else None
+        deps = it.get("dependencies")
+        out.append({"id": fid, "title": title, "done": done, "status": status or ("passes" if done else "unset"),
+                    "priority": it.get("priority") if isinstance(it.get("priority"), (int, float)) else None,
+                    "area": it.get("area") if isinstance(it.get("area"), str) and it.get("area") else "general",
+                    "behavior": behavior.strip() if isinstance(behavior, str) and behavior.strip() else title,
+                    "deps": [str(d) for d in deps] if isinstance(deps, list) else [],
+                    "notes": it.get("notes") if isinstance(it.get("notes"), str) else ""})
+    return out, rejected
+
+
+def read_feature_list(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return parse_feature_list(json.load(fh))
+    except (OSError, ValueError):
+        return None
+
+
+def find_feature_lists(root):
+    """Candidate files (root and one level down) that hold at least one acceptable item; relative paths."""
+    dirs = [""] + sorted(d for d in os.listdir(root)
+                         if d not in FEATURE_LIST_SKIP and os.path.isdir(os.path.join(root, d)))
+    found = []
+    for d in dirs:
+        for n in FEATURE_LIST_NAMES:
+            rel = os.path.join(d, n)
+            parsed = read_feature_list(os.path.join(root, rel)) if os.path.isfile(os.path.join(root, rel)) else None
+            if parsed and parsed[0]:
+                found.append(rel.replace(os.sep, "/"))
+    return found
+
+
+def plan_import(items, rel, data):
+    """Split parsed items into feature records, archive lines and skipped ids against the current state."""
+    have = {f.get("id") for f in data.get("features", [])}
+    archived = {x.split(":", 1)[0] for x in data.get("archived_summary", []) if isinstance(x, str)}
+    seen, fresh, skipped = set(), [], []
+    for it in items:
+        if it["id"] in seen or it["id"] in have or it["id"] in archived:
+            skipped.append(it["id"])
+            continue
+        seen.add(it["id"])
+        fresh.append(it)
+    opens = [it for it in fresh if not it["done"]]
+    opens.sort(key=lambda it: (it["priority"] is None, it["priority"] or 0))
+    known = have | {it["id"] for it in opens}
+    base = max([f.get("priority", 0) for f in data.get("features", [])] + [0])
+    feats = []
+    for n, it in enumerate(opens, 1):
+        kept = [d for d in it["deps"] if d in known and d != it["id"]]
+        lost = [d for d in it["deps"] if d not in kept]
+        notes = f"Imported {ljs.today().isoformat()} from {rel} (old status: {it['status']})."
+        if lost:
+            notes += " Dependencies not carried over: " + ", ".join(lost) + "."
+        if it["notes"]:
+            notes += " " + it["notes"]
+        feats.append({"id": it["id"], "priority": base + n, "area": it["area"], "dependencies": kept,
+                      "title": it["title"], "user_visible_behavior": it["behavior"], "status": "not_started",
+                      "verification": [], "evidence": [], "attempts": [], "reviews": [], "roles": {},
+                      "notes": notes})
+    lines = [f"{it['id']}: done in {rel}, not verified by lj-stack" for it in fresh if it["done"]]
+    return feats, lines, skipped
+
+
+def cmd_import_features(a):
+    """Import open items from a JSON feature list as not_started features; done items go to archived_summary."""
+    path = os.path.join(a.root, a.path)
+    if not os.path.isabs(a.path) and not os.path.isfile(path):
+        path = os.path.join(os.getcwd(), a.path)
+    if not os.path.isfile(path):
+        raise ljs.LjsError(f"no such file: {a.path}")
+    parsed = read_feature_list(path)
+    if parsed is None:
+        raise ljs.LjsError(f"{a.path} is not a feature list: expected JSON, an array or an object with a `features` array")
+    items, rejected = parsed
+    if not items:
+        raise ljs.LjsError(f"{a.path}: no usable item ({rejected} rejected: each needs an id or title)")
+    rel = os.path.relpath(path, a.root).replace(os.sep, "/")
+    if rel.startswith("../"):
+        rel = a.path
+
+    def apply(data):
+        feats, lines, skipped = plan_import(items, rel, data)
+        if not a.dry_run:
+            data["features"].extend(feats)
+            data["archived_summary"] = sorted(set(data.get("archived_summary", [])) | set(lines))
+        return feats, lines, skipped
+
+    if a.dry_run:
+        feats, lines, skipped = apply(ljs.load(a.root))
+    else:
+        feats, lines, skipped = ljs.update_state(a.root, apply)
+    verb = "would import" if a.dry_run else "imported"
+    print(f"{verb} {len(feats)} feature(s) as not_started, archive {len(lines)} done item(s), "
+          f"skip {len(skipped)} already known, {rejected} rejected")
+    for f in feats:
+        print(f"  import {f['id']}: {f['title']}")
+    for ln in lines:
+        print(f"  archive {ln}")
+    for sid in skipped:
+        print(f"  skip {sid}")
+    return 0
+
+
 def detect(root):
     """2a: stack markers, packs, repo commands, convention sources, and sub-projects."""
     subs = []
@@ -215,6 +358,7 @@ def detect(root):
     out = {"root": root, "packs": detect_packs(root), "subprojects": subs,
            "repo_commands": repo_commands(root),
            "convention_sources": [f for f in CONVENTION_SOURCES if os.path.isfile(os.path.join(root, f))],
+           "feature_lists": find_feature_lists(root),
            "has_ladder": os.path.isfile(os.path.join(root, ljs.STATE_DIR, "ladder.json"))}
     node = detect_node(root)
     if node:
@@ -493,6 +637,7 @@ def cmd_detect(a):
     print(f"make targets: {', '.join(d['repo_commands']['make']) or '-'}")
     print(f"npm scripts: {', '.join(d['repo_commands']['npm']) or '-'}")
     print(f"convention sources: {', '.join(d['convention_sources']) or 'none'}")
+    print(f"feature lists: {', '.join(d['feature_lists']) or 'none'}")
     return 0
 
 
@@ -643,7 +788,7 @@ def add_parser(sub):
     s.add_argument("--skill", action="append", default=[], help="LAYER=path of the verify skill dir")
     s.add_argument("--when", action="append", default=[], help="LAYER=glob,glob (run only when these paths changed)")
     s.add_argument("--requires", action="append", default=[], help="LAYER=item,item (commands or $ENV files)")
-    s.add_argument("--decline", action="append", default=[], choices=["verify", "formal"],
+    s.add_argument("--decline", action="append", default=[], choices=["verify", "formal", "import"],
                    help="record that the user declined this wizard step")
     s.set_defaults(fn=cmd_apply)
     s = ss.add_parser("probe")
@@ -655,6 +800,10 @@ def add_parser(sub):
     s.add_argument("--force", action="store_true")
     s.add_argument("--pack-conventions", action="store_true")
     s.set_defaults(fn=cmd_conventions)
+    s = ss.add_parser("import-features", help="import a JSON feature list from outside .ljs/")
+    s.add_argument("path")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_import_features)
     s = ss.add_parser("testrunner", help="opt-in: install and configure a test runner")
     s.add_argument("runner", choices=["vitest"])
     s.add_argument("--env", choices=["node", "jsdom"], default="node")

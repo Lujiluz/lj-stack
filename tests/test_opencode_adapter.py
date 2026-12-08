@@ -5,6 +5,8 @@ import re
 import sys
 import tempfile
 import unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolate  # noqa: F401,E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "adapters"))
@@ -40,7 +42,8 @@ class OpencodeGenerate(unittest.TestCase):
         self.assertIn(".opencode/skills", init)
         self.assertNotIn(".claude/skills", init)
         self.assertIn("Lauren Tan", files["NOTICE"][0])
-        self.assertEqual(files["VERSION"][0].strip(), "0.8.1")
+        self.assertIn("Copyright (c) 2026 Zulfajri", files["LICENSE"][0])
+        self.assertEqual(files["VERSION"][0].strip(), "0.9.0")
 
     def test_agent_frontmatter(self):
         files = oc.build()

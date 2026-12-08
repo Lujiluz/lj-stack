@@ -1,7 +1,7 @@
 {
   "name": "lj-stack",
-  "description": "Local marketplace for the lj-stack plugin",
-  "owner": {"name": "lj-stack"},
+  "description": "Marketplace for lj-stack, a plugin that makes coding agents prove their work: verification ladder, evidence, QA and review roles, edit guard",
+  "owner": {"name": "Lujiluz"},
   "plugins": [
     {
       "name": "lj-stack",
