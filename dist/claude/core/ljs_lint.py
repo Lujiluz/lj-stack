@@ -220,6 +220,36 @@ def read_scaffold(engine):
     return d, ljs_setup.read_json(os.path.join(d, "scaffold.json"))
 
 
+def makedirs_tracked(path):
+    """Create `path` like makedirs and return the directories that did not exist before, outermost first."""
+    missing = []
+    while path and not os.path.isdir(path):
+        missing.append(path)
+        path = os.path.dirname(path)
+    for p in reversed(missing):
+        os.makedirs(p, exist_ok=True)
+    return list(reversed(missing))
+
+
+def rollback(root, made, new_dirs, ladder_path, ladder_before):
+    """Undo a failed `lint new`: delete the files it created, drop dirs it made, restore ladder.json."""
+    for dest in made:
+        try:
+            os.remove(os.path.join(root, dest))
+        except OSError:
+            pass
+    for p in sorted(new_dirs, key=len, reverse=True):
+        try:
+            os.rmdir(p)
+        except OSError:
+            pass
+    with open(ladder_path, "rb") as f:
+        changed = f.read() != ladder_before
+    if changed:
+        with open(ladder_path, "wb") as f:
+            f.write(ladder_before)
+
+
 def cmd_new(a):
     if not ljs.LINT_ID.match(a.id):
         ljs.die(f"invalid rule id '{a.id}': use lowercase letters, digits and '-'")
@@ -238,30 +268,39 @@ def cmd_new(a):
     clash = [t for t in targets.values() if os.path.exists(os.path.join(a.root, t))]
     if clash:
         ljs.die("refusing to overwrite: " + ", ".join(clash))
-    made, kept = [], []
-    for tmpl, dest in [*targets.items(), *((k, render(v, ph)) for k, v in sc.get("once", {}).items())]:
-        out = os.path.join(a.root, dest)
-        if os.path.exists(out):
-            kept.append(dest)
-            continue
-        with open(os.path.join(d, tmpl)) as f:
-            body = render(f.read(), ph)
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out, "w") as f:
-            f.write(body)
-        if body.startswith("#!"):
-            os.chmod(out, 0o755)
-        made.append(dest)
-    rule = {"id": a.id, "engine": a.engine, "desc": desc, "paths": [render(p, ph) for p in sc.get("paths", [])],
-            "dir": dirname}
-    if sc.get("cases", {}).get("root"):
-        rule["cases"] = render(sc["cases"]["root"], ph)
-    if sc.get("test"):
-        rule["test"] = render(sc["test"], ph)
-    if sc.get("match"):
-        rule["match"] = render(sc["match"], ph)
-    lad.setdefault("lint_rules", []).append(rule)
-    write_ladder(a.root, lad)
+    ladder_path = os.path.join(a.root, ljs.STATE_DIR, "ladder.json")
+    with open(ladder_path, "rb") as f:
+        ladder_before = f.read()
+    made, kept, new_dirs = [], [], []
+    try:
+        for tmpl, dest in [*targets.items(), *((k, render(v, ph)) for k, v in sc.get("once", {}).items())]:
+            out = os.path.join(a.root, dest)
+            if os.path.exists(out):
+                kept.append(dest)
+                continue
+            with open(os.path.join(d, tmpl)) as f:
+                body = render(f.read(), ph)
+            new_dirs.extend(makedirs_tracked(os.path.dirname(out)))
+            made.append(dest)
+            with open(out, "w") as f:
+                f.write(body)
+            if body.startswith("#!"):
+                os.chmod(out, 0o755)
+        rule = {"id": a.id, "engine": a.engine, "desc": desc, "paths": [render(p, ph) for p in sc.get("paths", [])],
+                "dir": dirname}
+        if sc.get("cases", {}).get("root"):
+            rule["cases"] = render(sc["cases"]["root"], ph)
+        if sc.get("test"):
+            rule["test"] = render(sc["test"], ph)
+        if sc.get("match"):
+            rule["match"] = render(sc["match"], ph)
+        lad.setdefault("lint_rules", []).append(rule)
+        write_ladder(a.root, lad)
+    except BaseException as e:
+        rollback(a.root, made, new_dirs, ladder_path, ladder_before)
+        if isinstance(e, ljs.LjsError):
+            raise ljs.LjsError(f"{e}\nrolled back: no files were left behind")
+        raise
     for m in made:
         print(f"  + {m}")
     for k in kept:

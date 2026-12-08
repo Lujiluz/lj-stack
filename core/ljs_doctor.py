@@ -1,4 +1,5 @@
 """`ljs doctor`: read-only health check of a project's lj-stack setup (D-36)."""
+import hashlib
 import json
 import os
 import re
@@ -85,6 +86,7 @@ def checks(root):
         conv = os.path.join(root, ljs.STATE_DIR, "conventions.md")
         add("conventions", OK if os.path.isfile(conv) else WARN,
             "present" if os.path.isfile(conv) else "missing: the reviewer falls back to general principles")
+    opencode_checks(root, add)
     try:
         cfg = ljs_models.load_config()
         if cfg is None:
@@ -265,6 +267,68 @@ def node_checks(root, lad, add):
         dirty = [x for x in dirty_paths(root) if ljs.matches_any(x, gates)]
         if dirty:
             add("gate files", WARN, "uncommitted changes, commit them before `ljs start`: " + ", ".join(dirty[:5]))
+
+
+def xdg(var, fallback):
+    return os.environ.get(var) or os.path.join(os.path.expanduser("~"), fallback)
+
+
+def disk_hash(path):
+    """Same scheme as the opencode installer: sha256, 'link:<target>' for a symlink, None when absent."""
+    if os.path.islink(path):
+        return "link:" + os.readlink(path)
+    if os.path.isfile(path):
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    return None
+
+
+def plugin_version():
+    """Version of the plugin this core belongs to (opencode VERSION or claude plugin.json), or None."""
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        with open(os.path.join(base, "VERSION"), encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(base, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
+            return json.load(fh).get("version")
+    except (OSError, ValueError):
+        return None
+
+
+def opencode_checks(root, add):
+    """Report the opencode install (global and per-project): version, missing and edited files. Never fails."""
+    rt = os.path.join(xdg("XDG_DATA_HOME", ".local/share"), "lj-stack", "opencode")
+    repo = hashlib.sha256(os.path.realpath(root).encode()).hexdigest()[:8]
+    cur = plugin_version()
+    found = False
+    for label, mf, extra in (("global", os.path.join(rt, "install-manifest.json"), ""),
+                             ("project", os.path.join(rt, "projects", repo + ".json"), " --project " + os.path.realpath(root))):
+        try:
+            with open(mf, encoding="utf-8") as fh:
+                m = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        found = True
+        name = f"opencode {label}"
+        files = m.get("files") or {}
+        ver = m.get("version") or "unknown"
+        gone = sorted(p for p, h in files.items() if disk_hash(p) is None)
+        edited = sorted(p for p, h in files.items() if disk_hash(p) not in (None, h))
+        msgs = []
+        if cur and ver != cur:
+            msgs.append(f"installed {ver}, plugin is {cur}: reinstall with `python3 <lj-stack>/dist/opencode/install.py{extra}`")
+        for what, ps in (("missing", gone), ("edited", edited)):
+            if ps:
+                msgs.append(f"{len(ps)} {what} file(s), e.g. {ps[0]}")
+        if msgs:
+            add(name, WARN, "; ".join(msgs))
+        else:
+            add(name, OK, f"installed {ver}, {len(files)} files intact")
+    if not found:
+        add("opencode", INFO, "not installed (only matters if you use opencode)")
 
 
 def guard_probe(root, protected):

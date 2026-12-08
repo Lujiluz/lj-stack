@@ -9,6 +9,8 @@ sys.path.insert(0, HERE)
 from test_ljs import Repo  # noqa: E402
 from test_p1 import git  # noqa: E402
 from shellcmds import TRUE  # noqa: E402
+import ljs  # noqa: E402
+import ljs_lint  # noqa: E402
 
 BASE = {"version": 1, "layers": {"S1": {"name": "base", "run": [TRUE], "mode": "exit"}}}
 HAS_SH = shutil.which("sh") is not None
@@ -191,6 +193,58 @@ class WireVerifyStubs(LintBase):
         rc, out = self.r.ljs("lint", "wire", "no-panic", "--verify")
         self.assertNotEqual(rc, 0)
         self.assertNotIn("lint-rules", json.dumps(ladder(self.r)["layers"]))
+
+
+def snapshot(root):
+    out = {}
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d != ".git"]
+        out[os.path.relpath(dp, root) + "/"] = None
+        for fn in fns:
+            with open(os.path.join(dp, fn), "rb") as f:
+                out[os.path.relpath(os.path.join(dp, fn), root)] = f.read()
+    return out
+
+
+class NewIsAtomic(unittest.TestCase):
+    def broken(self, ladder_extra):
+        bad = json.loads(json.dumps(BASE))
+        bad.update(ladder_extra)
+        r = Repo(bad)
+        self.addCleanup(r.close)
+        return r
+
+    def test_validation_failure_leaves_tree_identical(self):
+        for engine in ("grep", "ast-grep"):
+            r = self.broken({"default_verify": ["NOPE"]})
+            before = snapshot(r.root)
+            rc, out = r.ljs("lint", "new", "no-todo", "--engine", engine)
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("rolled back", out)
+            self.assertEqual(snapshot(r.root), before)
+
+    def test_preexisting_once_files_survive_rollback(self):
+        r = self.broken({"default_verify": ["NOPE"]})
+        r.write(".ljs/lint/README.md", "mine\n")
+        before = snapshot(r.root)
+        rc, _ = r.ljs("lint", "new", "no-todo", "--engine", "grep")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(snapshot(r.root), before)
+
+    def test_write_failure_midway_rolls_back(self):
+        r = Repo(BASE)
+        self.addCleanup(r.close)
+        before = snapshot(r.root)
+        orig = ljs_lint.write_ladder
+
+        def boom(root, lad):
+            raise OSError("disk full")
+
+        ljs_lint.write_ladder = boom
+        self.addCleanup(setattr, ljs_lint, "write_ladder", orig)
+        with self.assertRaises(OSError):
+            ljs.main(["--repo", r.root, "lint", "new", "no-todo", "--engine", "grep"])
+        self.assertEqual(snapshot(r.root), before)
 
 
 class DoctorLint(LintBase):
