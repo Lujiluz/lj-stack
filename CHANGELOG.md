@@ -2,6 +2,13 @@
 
 All notable changes to lj-stack are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). lj-stack is pre-1.0: a minor release can change things you have to act on, and "Upgrade notes" says so.
 
+## [0.9.1] - 2026-12-12
+
+### Changed
+
+- `README.md` restructured for first-time users: table of contents, a how-it-works flow, a table of the key terms, language and pack support, expected output in the quick start, an updating and uninstalling table, and a troubleshooting table.
+- `tests/test_readme_commands.py`: the installer-flag check needs at least 2 flags in the README instead of 3.
+
 ## [0.9.0] - 2026-12-08
 
 First public release. lj-stack is a plugin for coding agents (Claude Code and opencode) that makes the agent prove its work: a plan, code, your project's own checks, then independent QA and review, with the results recorded under `.ljs/`. See `README.md` for what it does and how to install it.

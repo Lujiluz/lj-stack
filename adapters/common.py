@@ -7,7 +7,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "core"))
 import ljs_models  # noqa: E402
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 SRC = os.path.join(ROOT, "src")
 LINK_WRAPPER = '#!/bin/sh\nexec python3 "$(dirname "$(readlink -f "$0")")/../core/{}" "$@"\n'
 WRAPPER = '#!/bin/sh\nexec python3 "$(dirname "$0")/../core/{}" "$@"\n'

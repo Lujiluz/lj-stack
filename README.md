@@ -1,230 +1,268 @@
 # lj-stack
 
-lj-stack is a plugin for Claude Code and opencode that makes the agent prove its work. I was first fascinated by [pstack](https://github.com/cursor/plugins/tree/main/pstack), then wanted to build my own for what I need at work, so this comes from real use. You describe a task, the agent plans it, writes the code and runs your project's own checks. Then QA and a reviewer, two separate roles, look at the result, and the task counts as done only when every check passed on the current code and both approved. Everything is recorded in your repo under `.ljs/`.
+[![Release](https://img.shields.io/github/v/tag/Lujiluz/lj-stack?label=release)](https://github.com/Lujiluz/lj-stack/tags)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Works with Claude Code and opencode](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20opencode-555)
 
-The main pieces:
+**Make your coding agent prove a task is done before it says so.**
 
-- `/ljs-loop <task>` runs the whole cycle: plan, code, verify, QA, review, pass. The main agent only coordinates. Five role agents do the work (`ljs-plan`, `ljs-code`, `ljs-qa`, `ljs-reviewer`, `ljs-ask`), and only `ljs-code` can edit files.
-- The verification ladder is an ordered list of checks for your repo. lj-stack detects it from your stack and you confirm it. It usually holds formatting, lint, typecheck, tests and build, and it can also hold custom lint rules, verify skills and formal checks.
-- Evidence is stored per task: the command, its output and a fingerprint of the tree it ran on. If you edit after a check, that evidence goes stale.
-- The edit guard is a pre-edit hook. It stops the orchestrator from editing code directly, and it stops anyone from editing paths you marked as protected (generated code, migrations, lockfiles and the like).
-- `ljs` is a single Python script that writes all of this state. The agents call it, and you can too.
+You give lj-stack a task. One agent plans it and another writes the code. Then your project's own checks run, and a QA agent and a reviewer look at the result. The task only counts as done when every check passed on the code as it is now and both of them approved. The evidence is saved in your repo under `.ljs/`, so you can see why.
+
+I built it after [pstack](https://github.com/cursor/plugins/tree/main/pstack) caught my interest, for the way I work day to day.
 
 lj-stack never commits, pushes or merges. Git stays yours.
 
-## Supported tools
+## Contents
 
-| Tool | Status |
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Skills and agents](#skills-and-agents)
+- [Configuration](#configuration)
+- [Updating and uninstalling](#updating-and-uninstalling)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+- [Version and license](#version-and-license)
+
+## How it works
+
+```
+/ljs-loop <task>
+   │
+   ├─ ljs-plan      breaks the task into steps you can check
+   ├─ ljs-code      writes the code and runs the ladder until it is green
+   ├─ ljs-qa        runs the checks again on its own
+   ├─ ljs-reviewer  reads the whole diff against your conventions
+   └─ ljs pass      only succeeds if all of the above hold for the current code
+```
+
+Four words show up everywhere in lj-stack:
+
+| Term | What it means |
 |---|---|
-| Claude Code | Supported |
-| opencode | Supported |
-| Codex | Not supported yet |
+| **Ladder** | The checks for your repo, in order: for example lint, typecheck, tests, build. The setup wizard proposes them and you confirm each one. Saved in `.ljs/ladder.json`. |
+| **Evidence** | What a check printed and the exact code it ran on. Edit a file after a check and that evidence is out of date, so the check has to run again. |
+| **Guard** | A hook that runs before every edit. It stops the main agent from editing code itself (only `ljs-code` may), and it stops anyone from editing paths you protect, such as generated code or migrations. |
+| **`ljs`** | One Python script that keeps all of this state. The agents call it, and you can too. |
 
 ## Requirements
 
-- Linux or macOS. The `ljs` launchers are POSIX shell scripts, and Windows is not tested.
-- `python3` 3.9 or newer on `PATH`. It only uses the standard library, so there is nothing to `pip install`.
-- `git`.
-- Whatever toolchain your project already uses (for example `go`, `node`/`npm`, `golangci-lint`). lj-stack runs your checks but does not install them. The one exception is `/ljs-setup`, which can offer to add vitest to a JS/TS repo that has no test runner.
+- Linux or macOS. Windows is not tested.
+- `python3` 3.9 or newer, and `git`. Nothing to `pip install`.
 - Claude Code or opencode, already installed and logged in.
+- The tools your project already uses, such as `go`, `npm` or `golangci-lint`. lj-stack runs them but does not install them.
+
+**Any language works.** For Go, Node/TypeScript and Next.js repos the wizard can suggest the checks for you. In other languages it lists your Makefile targets and npm scripts, and you tell it which command to run for each check.
 
 ## Install
 
-Pick the tool you use.
-
 <details open><summary><b>Claude Code</b></summary>
-
-No clone needed. Claude Code fetches the plugin from GitHub itself:
 
 ```bash
 claude plugin marketplace add Lujiluz/lj-stack
 claude plugin install lj-stack@lj-stack
 ```
 
-Restart Claude Code. Commands are namespaced, so you type `/lj-stack:ljs-setup`, `/lj-stack:ljs-doctor` and `/lj-stack:ljs-loop`.
-
-You don't need the `ljs` CLI in your own shell for the quick start. The plugin puts `ljs` on the agent's `PATH` and the agent runs it for you. If you want to run it yourself, call the copy Claude Code keeps of this repo:
-
-```bash
-~/.claude/plugins/marketplaces/lj-stack/dist/claude/bin/ljs --version
-```
-
-Add that directory to your `PATH` if you use it often. If you set `CLAUDE_CODE_PLUGIN_CACHE_DIR`, replace `~/.claude/plugins` with that path.
-
-If you want to hack on lj-stack, clone it (see the opencode block) and add the marketplace from your clone instead: `claude plugin marketplace add /absolute/path/to/lj-stack`. The plugin then loads straight from your clone.
+Restart Claude Code. The commands are `/lj-stack:ljs-setup`, `/lj-stack:ljs-doctor` and `/lj-stack:ljs-loop`.
 
 </details>
 
 <details><summary><b>opencode</b></summary>
 
-opencode has no plugin marketplace, so you install from a clone. The repo ships prebuilt plugin files in `dist/`, so there is no build step:
+opencode has no plugin marketplace, so you install from a clone:
 
 ```bash
 git clone https://github.com/Lujiluz/lj-stack.git
 cd lj-stack
 python3 dist/opencode/install.py --dry-run   # show what would be written
-python3 dist/opencode/install.py             # install globally
+python3 dist/opencode/install.py
 ```
 
-A global install writes:
-
-- agents, commands, skills and the guard plugin to `~/.config/opencode`;
-- the runtime to `~/.local/share/lj-stack/opencode`;
-- the `ljs` and `ljs-guard` links to `~/.local/bin`. Make sure that directory is on your `PATH`, or pass `--bin-dir DIR`.
-
-Running it again prints `0 changed`. Keep the clone, because you update from it later.
-
-To install into one repo only, run `python3 dist/opencode/install.py --project /path/to/repo`. This writes `REPO/.opencode` and adds it to `.git/info/exclude`.
-
-The commands are `/ljs-setup`, `/ljs-doctor` and `/ljs-loop`.
-
-The guard needs `python3` on `PATH`. If yours lives elsewhere, set `LJS_PYTHON`.
+Keep the clone, because you update from it. The commands are `/ljs-setup`, `/ljs-doctor` and `/ljs-loop`. The installer links `ljs` into `~/.local/bin`, so make sure that is on your `PATH` (or pass `--bin-dir DIR`). Where everything else goes: [What lives where](#what-lives-where).
 
 </details>
 
-## Skills & Sub Agents
+## Quick start
 
-The skills are the things you ask for. In Claude Code the three commands carry the plugin prefix, as in `/lj-stack:ljs-loop`. In opencode they are plain `/ljs-loop`. The other skills have no command of their own: ask for them by name, or type `/lj-stack:<name>` in Claude Code.
+Work in the repo you want to use it on, on a branch with no uncommitted changes. The commands below are the Claude Code names. On opencode, drop the `lj-stack:` prefix.
+
+**1. Set up the repo**
+
+```
+/lj-stack:ljs-setup
+```
+
+The wizard looks at your project and proposes the checks. It runs each one once, then asks which paths to protect and which model each agent should use. You confirm every step. If your repo already has a feature list, see [Importing a feature list](#importing-a-feature-list).
+
+**2. Check the setup**
+
+```
+/lj-stack:ljs-doctor
+```
+
+Fix every line marked `✗`. A `⚠` is advice. A healthy repo ends like this:
+
+```
+✓ ladder           7 layers: A1, A2, B1, S1, S2, S3, S4
+✓ guard            blocks internal/store/x (internal/store/**)
+✓ features.json    36 features
+doctor: 0 failed, 0 warnings
+```
+
+**3. Commit the setup**
+
+Commit `.ljs/` and any file the wizard added, such as `vitest.config.mts`. Do this before your first task. Once a task has started, editing or deleting any of these files counts as weakening the checks, and that task won't pass.
+
+**4. Run your first task**
+
+Pick something small and real:
+
+```
+/lj-stack:ljs-loop add a unit test for the slugify helper
+```
+
+When it's done you get `✓ <task-id> passing` and a table of the evidence. Read the diff and commit it yourself.
+
+## Skills and agents
+
+You mainly need the three commands. The other skills you ask for by name in a normal message, or type `/lj-stack:<name>` in Claude Code.
 
 | Skill | Use it when |
 |---|---|
-| `ljs-setup` (`/lj-stack:ljs-setup`, `/ljs-setup`) | You are adding lj-stack to a repo, or you want to change its checks, protected paths or models. |
-| `ljs-doctor` (`/lj-stack:ljs-doctor`, `/ljs-doctor`) | Something feels off, or you just updated lj-stack and want to know the repo is still healthy. |
-| `ljs-loop` (`/lj-stack:ljs-loop`, `/ljs-loop`) | You have a feature or fix and want it built, checked and reviewed with evidence. |
-| `ljs-lint-create` | A convention keeps getting broken in review and you want a lint rule to enforce it. |
-| `init-verification-ladder` | The repo has no scripted way to drive the real app (UI, CLI or service), and you want one the agents can run as a check. |
-| `maintain-verification-ladder` | The app has changed for a while and you suspect the verify skill no longer matches it. |
-| `init-formal-verification-ladder` | You have concurrency, retries, a state machine or a parser where tests reach too little, and you want it model-checked or proven. |
-| `maintain-formal-verification-ladder` | Verified code changed and you need to know whether the model still describes it, or `ljs check` shows a stale formal warning. |
+| `ljs-setup` | You add lj-stack to a repo, or want to change its checks, protected paths or models. |
+| `ljs-doctor` | Something feels off, or you just updated lj-stack. |
+| `ljs-loop` | You have a feature or fix and want it built, checked and reviewed. |
+| `ljs-lint-create` | Reviews keep flagging the same mistake and you want a lint rule that catches it. |
+| `init-verification-ladder` | You want a check that drives the real app (UI, CLI or service), not just unit tests. |
+| `maintain-verification-ladder` | The app changed and that check may no longer match it. |
+| `init-formal-verification-ladder` | You have concurrency, retries, a state machine or a parser that tests don't reach well. |
+| `maintain-formal-verification-ladder` | Verified code changed, or `ljs check` warns that a formal check is out of date. |
 
-The sub agents do the work inside a loop. `ljs-loop` spawns most of them for you, so you rarely call one directly, but you can ask for any of them in a normal session.
+`ljs-loop` starts these agents for you. You can also ask for one directly in a normal session.
 
-| Agent | Use it when |
+| Agent | What it does |
 |---|---|
-| `ljs-plan` | You want a goal broken into verifiable steps, with the impact and risks, before anything is written. Read-only. |
-| `ljs-code` | One planned step needs to be implemented and driven green through the ladder. The only role that edits files. |
-| `ljs-qa` | You want an independent re-run of the checks, with findings that carry command output. It never fixes anything. |
-| `ljs-reviewer` | You want the full diff judged against your conventions. Read-only. |
-| `ljs-ask` | You have a quick question about the codebase and want file and line references. Read-only. |
+| `ljs-plan` | Breaks a goal into steps you can check, with the impact and risks. Read-only. |
+| `ljs-code` | Builds one step and runs the checks until they pass. The only agent that edits files. |
+| `ljs-qa` | Runs the checks again on its own and reports what it found, with the output. Never fixes anything. |
+| `ljs-reviewer` | Reads the whole diff against your conventions. Read-only. |
+| `ljs-ask` | Answers a question about the codebase, with file and line references. Read-only. |
 
-Which model each role uses is yours to set with `ljs models set` (see Models per role below). On Claude Code the loop passes your choice when it spawns a role, so it survives plugin updates. On opencode the choice is written into the agent files, so run the installer again after changing it. Effort is fixed by the agent files and can't be set per role. To change what a skill or agent says, copy it under a new name into `.claude/skills/` or `.claude/agents/` in your repo (`.opencode/skills/` on opencode) and edit the copy. The loop still spawns the original names, so you have to ask for your copy yourself. Your copy survives plugin updates, but edits inside the plugin's own directory do not, and on opencode the installer refuses to overwrite a file you edited unless you pass `--force`.
+### Customizing a skill or agent
 
-## Quick start
+1. Copy it under a new name into your repo: `.claude/skills/` or `.claude/agents/` (on opencode, `.opencode/skills/`).
+2. Edit the copy.
+3. Ask for your copy by name. `ljs-loop` still uses the originals.
 
-Do this in the repo you want to work on, on a branch with a clean working tree.
+Your copy survives plugin updates. Edits inside the plugin's own folder do not.
 
-1. Run the setup wizard: `/lj-stack:ljs-setup` (or `/ljs-setup` in opencode). It detects your stack and proposes a ladder, and you confirm or change each layer. It test-runs every check once on your repo, asks which paths to protect, offers to write `.ljs/conventions.md` for the reviewer, and asks which model each role should use. When it finishes you have `.ljs/ladder.json`, `.ljs/features.json` and, if you chose it, `.ljs/conventions.md`.
+## Configuration
 
-   If the repo already has a `feature_list.json`, `feature-list.json` or `features.json` (at the root or one directory down), the wizard shows what an import would do and asks whether to start fresh or import it. On import:
-   - open items become `not_started` tasks in `.ljs/features.json`, in the same order;
-   - items already marked done are not trusted as passing, because lj-stack has no evidence for them. They are only listed in `archived_summary` as "done in `<path>`, not verified by lj-stack";
-   - old verification and evidence fields are dropped, and ids that already exist are skipped;
-   - your original file is never changed, moved or deleted.
+### Models per role
 
-   Only JSON lists are recognized. If the wizard missed your file, run `ljs setup import-features <path> --dry-run` to preview, then again without `--dry-run`.
-2. Run `/lj-stack:ljs-doctor` and fix anything marked `FAIL`. A `WARN` is advice, not a blocker.
-3. Commit the setup: `.ljs/` plus any files the wizard added (for example `vitest.config.mts` or `package.json` scripts). The ladder treats some of these as gate files, so they have to be committed before the first task starts.
-4. Run a first loop with a small, real task:
-
-   ```
-   /lj-stack:ljs-loop add a unit test for the slugify helper
-   ```
-
-   The loop ends with `ljs pass` and a table of evidence. Review the diff and commit it yourself.
-
-## Models per role
-
-The wizard sets the models for you. To change them later, use:
+The wizard sets these. To change them later:
 
 ```bash
 ljs models show
-ljs models set --available "<model>,<model>" --budget medium
+ljs models set --available "<model>,<model>"
 ljs models set --role code=<model> --role reviewer=<model>
 ```
 
-Only list models you know exist for your account, because lj-stack won't guess. The config lives in `~/.config/lj-stack/models.json`.
+List only models your account really has, because lj-stack won't guess. You choose the model per role, but not the effort. On opencode, add `--provider opencode` and run `python3 dist/opencode/install.py` again afterwards.
 
-On opencode, add `--provider opencode` (the config goes to `models-opencode.json`), then run `python3 dist/opencode/install.py` again so the agent files pick up the change.
+### Importing a feature list
 
-## Everyday commands
+If your repo already has a `feature_list.json`, `feature-list.json` or `features.json` (in the root or one folder down), the wizard offers to import it:
+
+- open items become tasks in `.ljs/features.json`, in priority order (file order when there is no priority);
+- items marked done are not trusted, because there is no evidence for them. They are listed as "done in `<path>`, not verified by lj-stack";
+- your file is never changed.
+
+To import a file the wizard missed: `ljs setup import-features <path> --dry-run`, then again without `--dry-run`.
+
+### Running `ljs` yourself
+
+The agent already has `ljs` on its `PATH`. In your own shell:
+
+- **opencode:** the installer put it in `~/.local/bin`.
+- **Claude Code:** it lives in the plugin's copy of this repo. Run it by its full path, or add that folder to your `PATH`:
+
+  ```bash
+  ~/.claude/plugins/marketplaces/lj-stack/dist/claude/bin/ljs --version
+  ```
+
+  If you set `CLAUDE_CODE_PLUGIN_CACHE_DIR`, use that path instead of `~/.claude/plugins`.
 
 | Command | What it does |
 |---|---|
-| `ljs doctor` | Read-only health check of the repo's setup |
-| `ljs check [<id>]` | Show what a task still needs before it can pass |
-| `ljs verify <id>` | Run the task's ladder layers on the current tree and record evidence |
-| `ljs baseline` | Record today's findings, so that only new findings fail |
-| `ljs lint list` | List custom lint rules (add one with the `ljs-lint-create` skill) |
-| `ljs models show` | Show the models per role |
+| `ljs doctor` | Checks the repo's setup. Read-only. |
+| `ljs check [<id>]` | Shows what a task still needs before it can pass |
+| `ljs verify <id>` | Runs the task's checks on the current code and saves the evidence |
+| `ljs baseline` | Records the problems you have today, so only new ones fail |
+| `ljs lint list` | Lists your custom lint rules |
+| `ljs models show` | Shows the model per role |
 
-Run `ljs <command> --help` for the details.
+`ljs <command> --help` has the details.
 
-## What lives where
+### What lives where
 
 | Path | What | Commit it? |
 |---|---|---|
-| `.ljs/ladder.json` | Your checks, protected paths, policy | Yes |
-| `.ljs/features.json` | Tasks, attempts, evidence, review verdicts | Yes |
-| `.ljs/conventions.md` | Repo conventions for the reviewer | Yes |
-| `.ljs/.gitignore`, `features.lock`, `*.tmp` | Lock and temp files (already ignored) | No |
-| `~/.cache/lj-stack/` | Baseline and raw evidence output, per repo (`LJS_CACHE_DIR` overrides it) | No |
-| `~/.config/lj-stack/` | Model config per user | No |
+| `.ljs/ladder.json` | Your checks, protected paths and rules | Yes |
+| `.ljs/features.json` | Tasks, attempts, evidence and review verdicts | Yes |
+| `.ljs/conventions.md` | Your repo's conventions, for the reviewer | Yes |
+| `.ljs/features.lock`, `*.tmp` | Lock and temp files (already ignored) | No |
+| `~/.cache/lj-stack/` | Baselines and raw check output, per repo | No |
+| `~/.config/lj-stack/` | Your model settings | No |
+| `~/.config/opencode`, `~/.local/share/lj-stack/opencode` | opencode install | No |
 
-## Updating
+## Updating and uninstalling
 
-- **Claude Code**: `claude plugin marketplace update lj-stack`, then `claude plugin update lj-stack@lj-stack`, then restart Claude Code. If you added the marketplace from your own clone, run `git pull` in the clone and restart instead.
-- **opencode**: in your clone, run `git pull`, then `python3 dist/opencode/install.py` again.
+| | Claude Code | opencode (in your clone) |
+|---|---|---|
+| **Update** | `claude plugin marketplace update lj-stack`<br>`claude plugin update lj-stack@lj-stack`<br>then restart | `git pull`<br>`python3 dist/opencode/install.py` |
+| **Uninstall** | `claude plugin uninstall lj-stack@lj-stack`<br>`claude plugin marketplace remove lj-stack` | `python3 dist/opencode/install.py --uninstall`<br>then delete the clone |
 
-Then, in each repo (or ask the agent to run them):
+After an update, in each repo:
 
 ```bash
-ljs --version        # the lj-stack version you are running
-ljs migrate --check  # exit 0: .ljs/ is current; exit 1: it needs migrating
-ljs migrate --dry-run
-ljs migrate
+ljs migrate --check   # exit 1 means .ljs/ needs migrating
+ljs migrate           # backs up first, safe to run twice
 ljs doctor
 ```
 
-`ljs migrate` only upgrades the schema of `.ljs/ladder.json` and `.ljs/features.json`. It backs up the originals to the cache directory first, and running it twice is safe. Read the "Upgrade notes" in `CHANGELOG.md` before you update across a minor version.
-
-## Uninstall
-
-- **Claude Code**: `claude plugin uninstall lj-stack@lj-stack`, then `claude plugin marketplace remove lj-stack`. That also removes Claude Code's copy of the repo.
-- **opencode**: in your clone, run `python3 dist/opencode/install.py --uninstall`. Files you edited are kept and listed. Delete the clone afterwards if you don't need it.
-- In each repo, delete `.ljs/` if you don't want it anymore.
+Before updating across a minor version (0.9 to 0.10), read "Upgrade notes" in [CHANGELOG.md](CHANGELOG.md). To remove lj-stack from a repo, delete `.ljs/`.
 
 ## Troubleshooting
 
-- **`ljs: command not found` in your shell**: see the `ljs` CLI note in the Claude Code install block, or the `--bin-dir` note in the opencode block. Inside the agent, `ljs` is already on `PATH`.
-- **The doctor reports `layer X ... not on PATH`**: the tool that check runs isn't installed in this shell. Install it, or change the layer with `/ljs-setup`.
-- **An edit is `BLOCKED ... orchestrator`**: this is on purpose. Only `ljs-code` edits files during a loop.
-- **An edit is `BLOCKED ... protected`**: the path is listed in `protected_paths` in `.ljs/ladder.json`.
-- **The reviewer keeps rejecting for style**: write `.ljs/conventions.md`, or rerun `/ljs-setup`.
-- **`... is schema vN, this lj-stack needs vM: run 'ljs migrate'`**: the `.ljs/` file was written by an older lj-stack. Run `ljs migrate` (try `--dry-run` first), then commit the result.
-- **`models config is schema vN, ...: fix it by hand or re-run 'ljs models set'`**: your model config in `~/.config/lj-stack/` is out of date. `ljs migrate` does not touch it; run `ljs models set` again (see Models per role).
-- **`... newer than this lj-stack: update lj-stack`**: the file was written by a newer lj-stack, for example by a teammate. Update lj-stack (see Updating); do not edit the file by hand.
-- **The doctor warns `unknown key ... written by a newer lj-stack?`**: the file has fields this version does not know, and they are ignored. Updating lj-stack makes the warning go away.
+| You see | What to do |
+|---|---|
+| `ljs: command not found` | See [Running `ljs` yourself](#running-ljs-yourself). Inside the agent it already works. |
+| doctor: `layer X ... not on PATH` | Install that tool, or change the check with `/ljs-setup`. |
+| `BLOCKED ... orchestrator` | On purpose: during a loop only `ljs-code` edits files. |
+| `BLOCKED ... protected` | The path is in `protected_paths` in `.ljs/ladder.json`. |
+| The reviewer keeps rejecting style | Write `.ljs/conventions.md`, or run `/ljs-setup` again. |
+| `... is schema vN, this lj-stack needs vM` | Run `ljs migrate --dry-run`, then `ljs migrate`, and commit. |
+| `models config is schema vN` | Run `ljs models set` again. |
+| `... newer than this lj-stack` | A newer lj-stack wrote the file, maybe a teammate's. Update lj-stack and leave the file alone. |
+| doctor: `unknown key ... written by a newer lj-stack?` | Safe to ignore. It goes away once you update. |
+
+The guard needs `python3` on `PATH`. If yours lives elsewhere, set `LJS_PYTHON`.
 
 ## Development
 
 ```bash
+git clone https://github.com/Lujiluz/lj-stack.git && cd lj-stack
 make test             # string lint, drift check, unit tests
-make build            # regenerate dist/claude and dist/opencode from src/ and core/
-make validate-claude  # claude plugin validate
+make build            # regenerate dist/ from src/, core/ and packs/
+make validate-claude
 ```
 
-The neutral sources live in `src/`, `core/` and `packs/`. The provider adapters live in `adapters/`. `dist/` is generated: edit the sources, run `make build`, and commit both.
+Edit `src/`, `core/`, `packs/` or `adapters/`, never `dist/`, then run `make build` and commit both. To try your clone in Claude Code: `claude plugin marketplace add /absolute/path/to/lj-stack`.
 
-## Version
+## Version and license
 
-The current version is 0.9.0. lj-stack is pre-1.0, and 1.0.0 comes once outside testers have run the install and quick start on their own machines. Until then a minor release may change things you have to act on, and `CHANGELOG.md` says so under "Upgrade notes".
+Version 0.9.1. lj-stack is pre-1.0, so a minor release can still need action from you. When it does, [CHANGELOG.md](CHANGELOG.md) says so under "Upgrade notes". Each release has a git tag `vX.Y.Z`, and `ljs --version` shows what you run.
 
-- Changes per version: `CHANGELOG.md`.
-- The version you are running: `ljs --version`.
-- Each release is a git tag `vX.Y.Z`.
-
-## License
-
-[MIT](LICENSE)
-
-Some skills are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT). See [`NOTICE`](NOTICE).
+[MIT](LICENSE). Some skills are adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT). See [NOTICE](NOTICE).

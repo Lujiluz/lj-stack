@@ -43,7 +43,7 @@ class OpencodeGenerate(unittest.TestCase):
         self.assertNotIn(".claude/skills", init)
         self.assertIn("Lauren Tan", files["NOTICE"][0])
         self.assertIn("Copyright (c) 2026 Zulfajri", files["LICENSE"][0])
-        self.assertEqual(files["VERSION"][0].strip(), "0.9.0")
+        self.assertEqual(files["VERSION"][0].strip(), "0.9.1")
 
     def test_agent_frontmatter(self):
         files = oc.build()

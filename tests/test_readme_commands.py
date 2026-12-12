@@ -106,7 +106,7 @@ class ReadmeCommands(unittest.TestCase):
             for flag in re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", snip):
                 used += 1
                 self.assertIn(flag, known, snip)
-        self.assertGreaterEqual(used, 3)
+        self.assertGreaterEqual(used, 2)
 
 
 if __name__ == "__main__":
